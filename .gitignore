@@ -1,0 +1,15 @@
+# Python 缓存
+__pycache__/
+*.pyc
+
+# skill 本地留痕、备份与调研（不进 release）
+skills/boxing-fight-review/skill-backups/
+skills/boxing-fight-review/research/
+skills/boxing-fight-review/common/examples/
+skills/boxing-fight-review/backlog.md
+skills/boxing-fight-review/CHANGELOG.md
+skills/boxing-fight-review/SESSION-NOTES.md
+
+# 批次运行时产物
+skills/boxing-fight-review/**/标注截图/
+skills/boxing-fight-review/**/reports/

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>搏击复盘工作台</title>
+  <link rel="stylesheet" href="/web/style.css?v=135">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-icon">🥊</span>
+      <span class="brand-name">搏击复盘工作台</span>
+    </div>
+    <nav id="nav" class="nav" aria-label="环节导航"></nav>
+    <div class="sidebar-foot">仅本机回环 · 判定结果写回批次目录 JSON</div>
+  </aside>
+
+  <div class="shell">
+    <header class="toolbar">
+      <div class="batch-input">
+        <label class="field-label" for="batchDir">批次目录</label>
+        <input id="batchDir" type="text" placeholder="批次目录绝对路径，如 …/review-batch-xxxx" autocomplete="off">
+        <button id="btnLoad" class="btn primary">加载批次</button>
+        <button id="btnReset" class="btn danger" disabled>清空批次重来</button>
+      </div>
+      <div id="stat" class="stat" aria-live="polite">尚未加载批次</div>
+    </header>
+
+    <section id="metaBar" class="meta-bar hidden"></section>
+
+    <main id="app" class="panel">
+      <section id="empty" class="empty">
+        <p>输入批次目录路径后加载；工作台只读取该目录产物，判定结果写回目录内 JSON。</p>
+      </section>
+    </main>
+  </div>
+
+  <script src="/web/app.js?v=135"></script>
+</body>
+</html>
