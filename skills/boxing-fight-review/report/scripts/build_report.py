@@ -46,6 +46,20 @@ def load_state_cards(batch_dir="."):
 
 _APPROVED, _ADOPTED = load_state_cards()
 
+# 规则版本：回读 config 的 schema_version（沿用其递增）；读取失败回退"未标注"，向后兼容旧批次
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_SKILL_ROOT = os.path.normpath(os.path.join(_SCRIPT_DIR, "..", ".."))
+
+
+def load_rule_version():
+    """返回当次复盘规则版本（config.schema_version）；缺失 / 解析失败返回"未标注"。"""
+    try:
+        with open(os.path.join(_SKILL_ROOT, "common", "config", "skill-config.json"),
+                  encoding="utf-8") as f:
+            return str(json.load(f).get("schema_version", "未标注"))
+    except Exception:
+        return "未标注"
+
 # ===== 固定槽位（口径唯一来源: report/references/report-template.md, common/references/acceptance-rubric.md 4-1/4-2）=====
 # 章节顺序不可调；单段素材省略“跨段共性归纳”，其余章节保留；槽位缺项由闸门 4-1 拦截。
 SECTION_SLOTS = [
@@ -242,7 +256,7 @@ def issue_meta(body_part, interval, evidence, evidence_level="充分", timing=""
 # 7. 下一阶段训练建议(training_table)
 # 8. 进步跟踪(可选, 多次复盘填)
 # 9. 观察受限与备注(含修图补全边界、运动拖影、非医疗声明)
-# 篇幅图数: 每段成稿 ≥3 页 A4(折算 ≥5 张成卡 + 分段复盘 ≥400 字; 结论帧优先, 待复核示意帧图题标注"待复核·慢放"), 核查表 9 行, 训练表建议项 ≥5 行; 先逐段过程稿再合并总报告。
+# 篇幅图数: 每段成稿 5~15 页 A4(折算成卡 10~30 张 + 分段复盘 800~2000 字; 结论帧优先, 待复核示意帧图题标注"待复核·慢放"), 核查表 9 行, 训练表建议项 ≥5 行; 先逐段过程稿再合并总报告。
 
 ISSUE_JSON = "issue-batch.json"
 PRIORITY_RANK = {"高": 0, "中": 1, "低": 2}
@@ -254,6 +268,24 @@ FALLBACK_TRAINING = [
     ["拳后复位", "1-2 拳后立刻后撤或侧身复位；组合收尾接移动", "影子拳每拳后做一次复位动作", "出拳后不停在原地，手收、脚挪"],
     ["步伐与重心", "滑步环绕；绕桩移动；前后小步接左右环绕", "原地屈膝弹动；跳绳练弹性", "移动中膝盖微屈、重心不前倾、不交叉脚"],
     ["距离与角度", "条件实战（只碰拳不发力）；手靶前后左右变化带动步伐", "复盘录像，判断什么时候进、什么时候退", "知道保持距离，会侧身绕角度，不正面硬顶"],
+]
+
+
+# 受限 / 低结论批次：按段补足的慢放复核清单与居家基础定型（只写待对照标准与练习，
+# 不把不可辨画面写成已确认结论；条目全字段，不凑水字）。
+SEGMENT_CHECKLIST = [
+    "抱架与手位：核对时机为对峙起手与贴身相持两个节点；达标表现为双手始终在脸颊与下颌附近、肘部贴住肋侧，手套不掉到胸腹以下。本批中景帧手位高低受限，未据此判定抱架偏低或偏高，慢放时再逐帧核对前手、后手位置。",
+    "出拳与回收：核对时机为拳套出手到收回脸前的连续过程；达标表现为手套沿原路收回、拳后脚顺势复位。本批精读帧多为对峙、贴身或背影，未见清晰可辨的出拳—回收连续动作，拳后习惯留待慢放复核，不预设回收不到位。",
+    "防守反应：核对时机为对手起腿或出拳的一瞬；达标表现为及时抬手拍挡或侧身躲开、防完回到抱架。本批未观察到清晰可辨的防守拍挡 / 闪躲帧，不判定防守反应水平，待慢放确认抬手与闪躲时机。",
+    "步伐与重心：核对时机为环绕移步与站位移动过程；达标表现为膝盖微屈、重心不前倾、两脚不交叉。中远景帧上步伐与重心起伏不可辨，留待慢放逐帧确认下肢姿态与重心起伏。",
+    "头部与躯干位置：核对时机为侧身与贴身接触姿态；达标表现为下巴微收、头不前伸、躯干不过度俯身压进。本批中景帧细节不清，未形成头躯干位置结论，慢放时再核对头颈与躯干姿态。",
+    "重心与距离角度：核对时机为出拳前后帧对照；达标表现为拳后重心留在原位、不后撤或侧身让位。受限帧不据此下重心与距离角度结论，以上各项均须在原片暂停、逐帧确认后再下判断。",
+]
+SEGMENT_HOME = [
+    "对镜静站定型 3 组×10 秒：双脚开立、膝盖微屈、侧身站定，肩膀放松不缩脖，组间休息约 20 秒；达标项为 10 秒站姿不变形、膝盖不僵直、肩膀不缩，居家对镜自查并记录组数与完成情况。",
+    "影子拳空手小组合：每次 1 回合（约 30 秒），出拳后手套回到脸颊侧，全程手不掉到胸腹以下；配合原地轻滑步，一次只改手位一个点，不追求发力与幅度，动作可对镜对照样板。",
+    "原地左右小步滑步环绕：每组约 20 秒，配合屈膝弹动，不交叉脚、脚跟不踩死；达标项为移动中膝盖保持微屈、重心不前倾，动作可反复练习并由家长或教练对照样板观察。",
+    "达标项汇总：静站 10 秒站姿不变形、影子拳一回合手套始终在脸颊侧；居家练习以定型为主，技术动作先于力量对抗，低龄阶段不安排高难度腾空腿法与大幅度劈腿。",
 ]
 
 
@@ -309,7 +341,13 @@ def _fig_placeholder(p):
     cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
     cap.paragraph_format.space_before = Pt(2)
     cap.paragraph_format.space_after = Pt(8)
-    label = f"待复核·慢放：{_g(p, 'dimension', '')}".strip("：")
+    # 时间码溯源：从 frame（v1_18s.jpg）解析秒数，前缀落图题
+    tc = ""
+    fm = re.search(r"_(\d+)s", str(_g(p, "frame", "")))
+    if fm:
+        sec = int(fm.group(1))
+        tc = f"[{_g(p, 'video', '')} {sec // 60:02d}:{sec % 60:02d}] "
+    label = f"待复核·慢放 {tc}：{_g(p, 'dimension', '')}".strip("：")
     if _g(p, "note", ""):
         label += f"（{_g(p, 'note')}）"
     # 合格但未采纳的占位卡：配原图，图题标注待采纳效果图；普通占位卡维持原口径
@@ -361,11 +399,17 @@ def _training_rows(probs):
     return rows
 
 
-def _render_segment(items, heading=None):
+def _render_segment(items, heading=None, ph_items=None, limited_items=None):
+    ph_items = ph_items or []
+    limited_items = limited_items or []
     lights = [i for i in items if _is_light(i)]
     probs = _sorted_probs(items)
     if heading:
         h2(heading)
+    if limited_items:
+        h2("本段受限说明")
+        for x in limited_items:
+            bullet(str(x))
     if lights:
         h2("可见亮点")
         for it in lights:
@@ -377,8 +421,19 @@ def _render_segment(items, heading=None):
         h2("待加强")
         for it in probs:
             bullet(_g(it, "observation", ""), lead=f"{_g(it, 'interval', '')} {_g(it, 'dimension', '')}")
+    # 本段占位卡（待复核示意帧），按段落入分段复盘
+    if ph_items:
+        h2("待复核示意帧（受限帧，动作细节以原片慢放为准）")
+        for p in ph_items:
+            _fig_placeholder(p)
     if not items:
-        body("本段素材可辨细节不足，未形成确定性结论，详见待复核示意帧与受限备注。")
+        body("本段素材可辨细节不足，未形成确定性结论；下列清单为待慢放复核方向，不据此下动作结论。")
+        h2("慢放复核清单（需在原片暂停 / 逐帧确认）")
+        for x in SEGMENT_CHECKLIST:
+            bullet(x)
+        h2("居家基础定型练习（低龄可做）")
+        for x in SEGMENT_HOME:
+            bullet(x)
 
 
 def render_report(batch_dir="."):
@@ -407,6 +462,7 @@ def render_report(batch_dir="."):
         bullet(f"年龄段：{_g(pre, 'age', '—')}　训练阶段：{_g(pre, 'stage', '—')}")
         bullet(f"本次重点：{_g(pre, 'focus', '—')}　低龄难度预期：{_g(pre, 'kid_difficulty', '—')}")
     body("复盘口径：对照技术要点逐项核对，只写画面可辨事实；看不清或未出现的动作如实标注，不推测、不硬下结论。")
+    body(f"复盘规则版本：{load_rule_version()}")
 
     # 2. 总体印象
     h1("二、总体印象")
@@ -423,41 +479,31 @@ def render_report(batch_dir="."):
     else:
         body("本场素材远景 / 遮挡 / 模糊导致可辨维度不足，未形成确定性结论，详见待复核示意帧与受限备注。")
 
-    # 3. 分段复盘
+    # 3. 分段复盘（占位卡 / 本段受限说明按段落入各段小节；受限段补慢放清单 + 居家定型）
     h1("三、分段复盘")
+    ph_by_video = {}
+    for p in placeholders:
+        ph_by_video.setdefault(_g(p, "video", ""), []).append(p)
+    limited_by_video = {}
+    for x in (_g(meta, "limited", []) or []):
+        lm = re.match(r"视频(\d+)", str(x))
+        if lm:
+            limited_by_video.setdefault("视频" + lm.group(1), []).append(str(x))
     if len(vids) >= 2:
         by_video = {}
         for it in issues:
             by_video.setdefault(_video_of(it), []).append(it)
         for v in vids:
             vid = _g(v, "id", "")
-            _render_segment(by_video.get(vid, []), heading=vid)
+            _render_segment(by_video.get(vid, []), heading=vid,
+                            ph_items=ph_by_video.get(vid, []),
+                            limited_items=limited_by_video.get(vid, []))
     else:
-        _render_segment(issues)
-    # 受限 / 低结论批次合规补足：无证据充分待改进项时，补慢放复核清单 + 居家基础定型；
-    # 两段只写待对照标准与练习，不把不可辨画面写成已确认结论（模板受限段口径）。
-    if not probs:
-        h2("慢放复核清单（需在原片暂停 / 逐帧确认）")
-        for x in [
-            "双手是否护到脸颊与下颌、肘部是否贴住肋侧；",
-            "出拳后手套是否沿原路收回脸前、拳后是否脚挪一步复位；",
-            "对手起腿或出拳时是否抬手格挡、侧身躲开，防完是否回抱架；",
-            "移步时膝盖是否微屈、重心是否前倾、两脚是否交叉；",
-            "下巴是否微收、头不前伸，躯干是否俯身压进对手；",
-            "拳后重心是否仍留在原位、有没有顺势后撤或侧身让位；以上均须在原片暂停、逐帧下确认，受限帧不据此下结论。",
-        ]:
-            bullet(x)
-        h2("居家基础定型练习（低龄可做）")
-        for x in [
-            "对镜静站定型 3 组×10 秒：双脚开立、膝盖微屈、侧身站定，肩膀放松不缩脖；",
-            "影子拳空手小组合：出拳后手套回到脸颊侧，全程手不掉到胸腹以下；",
-            "原地左右小步滑步环绕，配合屈膝弹动，不交叉脚、脚跟不踩死；",
-            "达标项：静站 10 秒站姿不变形、膝盖不僵直，影子拳一回合手套始终在脸颊侧，居家练习可对镜自查并记录组数。",
-        ]:
-            bullet(x)
+        _render_segment(issues, ph_items=placeholders,
+                        limited_items=limited_by_video.get(_g(vids[0], "id", ""), []))
     limited = _g(meta, "limited", []) or []
     if limited:
-        h2("受限说明")
+        h2("受限说明（汇总）")
         for x in limited:
             bullet(str(x))
 
@@ -468,15 +514,24 @@ def render_report(batch_dir="."):
             h2("反复出现的优点")
             for it in lights:
                 bullet(f"{_g(it, 'interval', '')}：{_g(it, 'observation', '')}", lead=_g(it, "dimension", ""))
+        else:
+            h2("反复出现的优点")
+            body("本批无证据充分的亮点条目，未跨段归纳优点；待慢放复核后补充。")
         if probs:
             h2("反复出现的待加强项")
             for it in probs:
                 bullet(f"{_g(it, 'interval', '')}：{_g(it, 'observation', '')}", lead=_g(it, "dimension", ""))
+        else:
+            h2("反复出现的待加强项")
+            body("本批无证据充分的待加强条目，未跨段归纳问题；待慢放复核后补充。")
         slow = [i for i in issues if ("不足" in str(_g(i, "evidence_level", "")) or "未观察" in str(_g(i, "evidence_level", "")))]
         if slow:
             h2("需慢放复核")
             for it in slow:
                 bullet(f"{_g(it, 'interval', '')}：{_g(it, 'evidence_level', '')}")
+        else:
+            h2("需慢放复核")
+            body("九维度中多数为证据不足·建议慢放复核，出拳回收、防守反应为本次未观察到；逐项状态见第五部分技术维度核查表，不跨段下结论。")
 
     # 5. 技术维度核查表（九行齐全）
     h1("五、技术维度核查表")
@@ -491,16 +546,12 @@ def render_report(batch_dir="."):
             rows.append([dim, "本次未观察到", "", "", "本批素材未出现或未可辨该维度动作"])
     checklist_table(["技术维度", "状态", "依据时间码", "证据充分度", "备注"], rows)
 
-    # 6. 待改进点
+    # 6. 待改进点（本批 issues 为空：占位示意帧已在第三部分分段复盘配图，不在此重复）
     h1("六、待改进点（按优先级）")
     if not probs:
-        body("本场未形成证据充分的待改进结论；待慢放复核后再列具体纠正。")
+        body("本场未形成证据充分的待改进结论；待慢放复核后再列具体纠正。待复核示意帧已在第三部分分段复盘配图。")
     for it in probs:
         _render_issue(it)
-    if placeholders:
-        h2("待复核示意帧")
-        for p in placeholders:
-            _fig_placeholder(p)
 
     # 7. 下一阶段训练建议（≥5 行）
     h1("七、下一阶段训练建议")

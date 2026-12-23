@@ -105,6 +105,8 @@
 - **主角逐段核对**：每段先按护胸 / 护腿 / 头盔特征卡对主角；护具有更换的段在备注说明，避免把不同孩子串成同一人。对手各段仅作参照，不评水平。
 - **证据分段成立**：一段证据不足不拖累另一段已充分的结论；某段未观察到的动作写"本次未观察到"，不写成跨段问题。
 
+- **按段拆条挂卡的例外**：合并为一条是清单默认口径；当不同段需要各自挂一张结论证据卡时，允许按段拆成多条 issue（如 P1-1 挂视频1 结论卡、P1-2 挂视频3 结论卡）。拆条时 `dimension` / `standard_action` / `kid_line` 等共用结论字段保持一致，证据帧跨段合并列出；报告"待改进点"章节仍把它们归为同一问题合并叙述，不拆成两个独立问题，频次按跨段累计。
+
 ## 八、机器可读清单（issue-batch.json）
 
 节点二落盘时，除人读的 `issue-batch.md` 外，再存一份机器可读 `issue-batch.json`，作为闸门脚本 `common/scripts/check_gate.py` 的数据源；md 供人读、json 供脚本读，字段以本节为准。脚本只做客观校验，不替代 L2 规则复核与 L3 用户拍板。
@@ -116,7 +118,7 @@
   "meta": {
     "batch": "批次名",
     "videos": [
-      {"id": "视频1", "duration": 81.17, "resolution": "1280x720", "fps": 30}
+      {"id": "视频1", "duration": 81.17, "resolution": "1280x720", "fps": 30, "scene": "训练", "helmet": true}
     ],
     "subject_features": "护胸 / 护腿 / 头盔 / 服装 / 拳套等锁定特征",
     "preassessment": {"age": "", "stage": "", "focus": "", "kid_difficulty": ""},
@@ -124,6 +126,10 @@
     "color_mode": "彩色",
     "color_confirmed": true,
     "limited": ["远景 / 遮挡 / 模糊 / 竖屏及原因"],
+    "privacy": {
+      "consent_confirmed": true,
+      "retention_note": "云端仅传必要裁剪帧，不留存原片；回包用完即删，本地台账不存面部截图"
+    },
     "cleanup": {
       "background_removed": false,
       "background_faded": false,
@@ -138,6 +144,19 @@
   ]
 }
 ```
+
+### meta.videos 素材元数据字段
+
+入库即登记每段素材的机器可读元数据；`scene` / `helmet` 由人工在节点一标注，脚本不自动推断场景类型。字段缺省为空，旧批次兼容，不阻断闸门。
+
+| 字段 | 含义 | 填值口径 |
+|---|---|---|
+| `id` | 段编号 | `视频1` / `视频2`…，与条目区间、成卡文件名一致 |
+| `duration` | 时长（秒） | ffprobe / PyAV 读取，兜底人工填 |
+| `resolution` | 原生分辨率 | `宽x高`，如 `1280x720` |
+| `fps` | 帧率 | 数值 |
+| `scene` | 场景类型 | 枚举 `训练` / `实战` / `比赛`；缺省空字符串 |
+| `helmet` | 是否戴头盔 | 布尔；缺省 `null`（未标注），不臆断 |
 
 ### meta.cleanup 修图动作登记（可选，整批一致）
 
@@ -155,6 +174,35 @@
 - 声明只写实际发生的动作：未移除就写背景保留，未补全就写未做生成式补全；禁止把未执行的清理写成已完成。
 - 缺省口径（旧批次无 `cleanup` 字段时兼容）：`background_removed` / `background_faded` / `generative_inpaint` 缺省 `false`，`subject_enhanced` 缺省 `true`。
 
+### meta.privacy 合规登记（轻量，人工确认）
+
+单机交付场景下，合规只落到**口径声明 + 台账字段**，不做自动化删除流程或电子签；字段缺省兼容旧批次，不阻断闸门。
+
+| 字段 | 含义 | 填值口径 |
+|---|---|---|
+| `consent_confirmed` | 监护人授权确认 | 布尔；已由监护人确认用于训练复盘为 `true`；未确认 `false`，不上云、不对外分发；缺省 `null`（待确认），不臆断 |
+| `retention_note` | 留存与删除口径声明 | 文本；记云端留存期限 / 删除方式（如"云端仅传必要裁剪帧、不留存原片、回包用完即删"）；本地台账只存帧名 / 指纹 / 几何框，不存面部截图 |
+
+- 上云前置：`consent_confirmed` 非 `true` 时，涉人帧不走云端擦除；打码 / 留存口径按 `cleanup-guide.md` 隐私三选一执行。
+- EXIF 剥离：送云帧与落盘回包均转 RGB 重存、不回写 EXIF / 附件元数据（`cloud_erase.py`）。
+
+### upload_manifest 上传清单与云端调用台账（P1-2）
+
+配图池锁定后，`common/scripts/lock_manifest.py` 汇总生成 `upload_manifest_<批次>.json`；云端每次调用由 `cloud_erase.py` 追加到 `rework-stage/cloud-cost.jsonl`。清单只存帧名 / 状态 / 尺寸 / request_id，不存凭证、不存面部截图。
+
+| 字段 | 含义 | 填值口径 |
+|---|---|---|
+| `cards.conclusion_count` / `placeholder_count` / `restricted_count` | 成卡 / 占位卡 / 受限卡数 | 由 `issue-batch.json` 的 `issues[].card` 与 `placeholders[]` 归集；`restricted_count` 计 `placeholders[].restricted=true` |
+| `privacy.blurred_count` | 已本地打码帧数 | 统计 `cloud-manifest.jsonl` 中 `status=blurred` 记录 |
+| `privacy.decision_distribution` | 送云决策分布 | `mosaic_then_send` / `local_first` / `hold`；只统计已落清单记录，`local_first` / `hold` 由本地清单人工留痕，不臆断归类 |
+| `cloud_calls.count` | 云端调用次数 | 读 `cloud-cost.jsonl` 条数，含失败 / 缺凭证尝试 |
+| `cloud_calls.request_ids` | 本次调用 RequestId 列表 | 去重；供回包追溯 |
+| `cloud_calls.input_size` / `output_size` | 输入 / 输出尺寸汇总 | 去重宽高列表 + 最小 / 最大；缺尺寸记 `null` |
+| `cloud_calls.token` / `cost` | 调用 Token / 成本 | 接口未返回时记 `"未返回"`；只记次数与尺寸，**不编造** Token / 金额 |
+
+- 清单与 `card-review.json` 成卡数应一致；不一致以台账复核为准，不自动补卡。
+- `cloud-cost.jsonl` 记录字段：`timestamp / card_file / status / request_id / in_width / in_height / out_width / out_height / token / cost`。
+
 
 ### issues 记录字段
 
@@ -171,17 +219,24 @@
 - `lines`：标签行数；问题卡 2 行（`当前问题：…` + `正确做法：…`），亮点卡 1 行（`亮点：…`），占位卡 2 行（`待复核：…` + `正确做法：…`）。缺字段脚本跳过该项。
 - `has_red`：问题卡须有红圈；亮点卡不要求。`has_arrow`：两类卡都须有箭头。显式填 `false` 才判不通过，缺字段跳过。
 - `source_frame`：可选；同占位卡口径，换帧来源证据帧文件名，供追溯；未换帧省略。
+- 返工追溯字段（阶段 C，adopt 换帧回写时由工作台下沉写入，可选）：
+  - `annot_status`：部位标注状态；`parts_pending_manual` 表示红圈 / 箭头部位框需在新帧人工重定位（检测模型只出全身框、不出部位框），未完成前不据此下部位结论。
+  - `rework`：返工元信息 `{prev_frame, new_frame, action, adopted_kind, relocated_at, parts_status, note}`，记换帧前后证据帧与采纳来源。
+  - `subject_box` / `opponent_box`：换帧后由 ort 在新采纳图上重落的双方全身框；ort 不分敌我，框序对应主角 / 对手归属须 L2 看图复核；`subject_box_engine` / `subject_box_note` 记检测引擎与备注。
 
 可选几何框（坐标基于当前底图宽基准，供闸门脚本算占比、标签避让与双方完整性；能落框时必填，未提供时对应校验记 WARN 转人工复核，不硬判）：
 
 ```json
-"card": {"file": "...", "subject_box": [x1, y1, x2, y2], "opponent_box": [x1, y1, x2, y2], "label_box": [x1, y1, x2, y2], "raw_height": 1006}
+"card": {"file": "...", "subject_box": [x1, y1, x2, y2], "opponent_box": [x1, y1, x2, y2], "label_box": [x1, y1, x2, y2], "raw_height": 1006, "expand_h": 0.25, "expand_v": 0.25, "expand": 0.25, "crop_box": [x1, y1, x2, y2]}
 ```
 
 - `subject_box`：主角外接框，脚本算主角高度占比，对照竖屏 ≥50%、横屏完整优先口径。
 - `opponent_box`：对手外接框；双方各成一框，标签避让对两框分别判定，不合并成外接框（避免两人夹空落标签被误判压主体）。
 - `label_box`：标签外接框，脚本判与两个主体框是否重叠、边距是否 ≥12–16px、是否超出画面边界。
 - `raw_height`：拼底部留白带前的原图高度；占比分母用原图高度，避免白带撑大画面稀释占比误判。缺省取成卡实际高度。
+- `expand_h` / `expand_v`：横向（左右，按框宽）/ 纵向（上、下各边，按框高）外扩比例；横向硬区间 **0.20~0.50**、纵向 **0.20~0.30**，缺省中值 0.25；由 `crop_to_subject` 分别钳制后回填，闸门分方向校验，越界记 WARN。
+- `expand`：旧批次兼容字段（单一外扩比例，新批次回填横向值）；仅有该字段时闸门按宽区间 0.20~0.50 兼容判定。缺字段转 L2 人工复核取景留白（向后兼容旧批次）。
+- `crop_box`：裁剪后取景框（原图坐标 `[x1,y1,x2,y2]`），供反推四周留白比例与溯源；可选。**坐标基准为原始 detail 帧（1280×720）**；上一轮紧裁 + 清理 + 归一化后的成品底图与原始帧映射已丢失，不得再用本框对成品图二次紧裁（会错位裁出局部特写）。成品图上仅做清晰度增强、不改构图；要重新取景须回原始 detail 帧重走清理链路。
 - 完整性校验：各主体框距画面四边 ≥8px 余量，贴边记为被裁切。
 
 占位卡不进 `issues`（结论条目），在顶层 `placeholders` 数组单独登记，供报告配图与追溯；几何框口径与结论卡 `card` 一致，能落框时必填；有框时闸门脚本同样跑双方完整性、标签避让与占比校验，受限无法落框时在 `note` 注明原因并转 L2 人工复核，脚本记 WARN、不硬判：
@@ -199,22 +254,33 @@
   "subject_box": [x1, y1, x2, y2],
   "opponent_box": [x1, y1, x2, y2],
   "label_box": [x1, y1, x2, y2],
-  "raw_height": 1006
+  "raw_height": 1006,
+  "expand_h": 0.25,
+  "expand_v": 0.25,
+  "expand": 0.25,
+  "crop_box": [x1, y1, x2, y2]
 }]
 ```
 
+- `video`：所属视频号，取 `视频N`（如 `视频1`）；闸门按尾号 N 与 issues 段号归一化匹配，issues 与 placeholders 两侧同口径，不要写成别的段号。
 - `source_frame`：可选；本帧由相邻秒换帧而来时，记录来源证据帧文件名（如 `v1_50s.jpg`）便于追溯；未换帧可省略。换帧须保留原动作特征（唯一动作帧不换），时间码、图题、证据帧文件名、标注坐标同步更新。
 - `dimension`：本帧可见动作维度（对峙 / 出拳 / 起腿 / 贴身 / 步法 / 距离角度）；占位卡第二行标准做法只对应该维度，不跨维度套通用抱架模板。
+- `group`：底图来源分组，取 `云端新清` / `受限示意` / `本地兜底` / `极远景占位`，枚举与取目录映射见 `cleanup-guide.md`"底图分组枚举"；成卡脚本据此分流底图，缺省回落本地兜底并在 `note` 留痕。上一版已通过云端清理、本轮沿用的帧归 `受限示意` 组；归集阶段的来源目录 `src_dir` 记在 `base_final/manifest.jsonl`，不进本台账。
+- `restricted`：布尔；受限示意帧（below_resolution 放大、远景、贴身交叠等动作细节不可辨）置 `true`，并在 `note` 写明受限原因；该帧不作技术结论证据，细节以原片慢放为准。
 - `visible_detail`：标签第一行"待复核"——本帧具体不可辨的部位 / 细节（手位、腿法、距离、侧身、屈膝等），不写"错误 / 不足"。
+- 观察句按帧区分：先记本帧可见要素（姿态朝向、双方距离、个别可辨动作），再写不可辨部位；画面确无可辨差异时才保留共性句，不硬造差异、不把不可辨写成可辨；受限帧细节一律以原片慢放为准。
 - `standard`：标签第二行"正确做法"——该维度对应的标准做法，是待对照标准，不是已确认纠正。
 - 同段多张占位卡的 `visible_detail` / `standard` 不得逐字雷同；姿态不同的帧分别填写。
-- 占位卡 `subject_box` / `opponent_box` / `label_box` / `raw_height` 字段含义与上条结论卡几何框完全相同：双方各成一框、标签避让对两框分别判定、占比以 `raw_height` 为分母、各主体框距画面四边 ≥8px。
+- 占位卡 `subject_box` / `opponent_box` / `label_box` / `raw_height` 字段含义与上条结论卡几何框完全相同：双方各成一框、标签避让对两框分别判定、占比以 `raw_height` 为分母、各主体框距画面四边 ≥8px。`expand_h` / `expand_v` / `crop_box` 口径与结论卡一致：横向 0.20~0.50、纵向 0.20~0.30，由裁剪脚本分别钳制后回填，闸门分方向校验。
 - `native_height`：主角在**原生源帧**上的像素高度（概略实测，非成卡缩放后高度）；对照初筛线约 200px（阈值随素材校准），低于即记受限 WARN，优先换近帧、不在差帧上硬放大。超分 / 补像素只放大已有信息，恢复不了源片本来就看不清的细节，该部分以原片慢放为准。
 - 占位卡虽为受限示意，仍须保证两名对战队员完整入镜、标签不压主体；取景偏小或被遮挡无法落框时，在 `note` 注明受限原因，几何项转 L2 人工复核。遮挡区为云端生成式补全、护胸 / 护腿配色属推测还原时，`note` 标注"配色补全存疑，不据此下结论"。
 - **几何框落框判定界限**：
   - 轮廓可辨（头盔 / 躯干 / 四肢边界能沿真实轮廓勾勒）时，`subject_box` / `opponent_box` / `raw_height` 必填；`label_box` 可选（标签落底部留白带时不强制）。
   - 轮廓不可辨（近身交错叠压、运动模糊、严重遮挡、背对到无法分界两人）时，主体框留空，`note` 写明具体受限原因（交错 / 模糊 / 遮挡 / 背对），转 L2 原片慢放复核；脚本记 WARN、不硬判 FAIL。
   - 框沿真实轮廓外接，**禁止为凑竖屏 50% 占比向外虚扩**；占比不足按横屏完整优先记受限 WARN，不靠放大框拉高占比。
+
+- **段内无合格帧终态（2026-12-21 拍板）**：一段内反复换帧仍无六点合格帧时，一律降级为待复核占位卡（受限示意）；不另设"该项不出卡 / 不硬凑"档。每段成卡合计（结论 + 占位）≥10 下限不破。
+- **风险补图口径（2026-12-21 拍板）**：严格合格池不足 10 张时，风险帧逐张经确认后可进报告；须带 ⚠️ / 受限标注并在 `note` 写明受限原因，仍须过六点门禁；不得把风险帧写成已确认结论。
 
 - `id` 前缀：亮点 `L1…`，问题 `P1…`；待复核条目在 `evidence_level` 标"证据不足·建议慢放复核"。
 - `interval` 格式 `视频号 起:止`（如 `视频1 00:12–00:14`）；单点记单点。

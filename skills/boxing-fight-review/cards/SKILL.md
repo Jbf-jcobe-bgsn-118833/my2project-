@@ -11,8 +11,8 @@
 ## 处理边界
 
 - **本模块做**（执行序不可颠倒：先清理增强，最后叠加标注）：
-  1. 取景裁剪：量双方联合 bbox 校验出界方向，双方完整入镜、动作清晰可辨；以外接框为基准四边外扩 20%~50% 留白；占比与完整冲突时保完整。
-  2. 背景清理（两阶段串行，各对照六点成图标准查一遍）：阶段一本地程序化（取景裁剪、主体轻锐化、背景压淡）；阶段二云端生成式（移除正面遮挡双方的闯入者、压人边绳；背景人员与杂物移除或压淡，远景沙袋保留作环境）。
+  1. 取景裁剪（默认启用紧裁）：L2 在原图上校正双方联合 bbox（模型框仅参考，剔除误入框的遮挡者），校验出界方向，双方完整入镜、动作清晰可辨；以外接框为基准横向 20%~50%、纵向上下各 20%~30% 外扩留白，占比目标 ≥50%；占比与完整冲突时保完整。
+  2. 背景清理（两阶段串行，各对照六点成图标准查一遍）：阶段一本地程序化（紧裁取景、主体轻锐化、背景压淡）；阶段二唯一云端通道为腾讯混元 mask 局部消除（圈定闯入者、压人边绳、背景人员与杂物，远景沙袋保留作环境），本地压淡兜底；贴身交叠帧与手部拳套逐张 L2 复核串人 / 多肢体 / 护色 / 动作重塑。擦绳专项返工先逐帧分类分流（擦绳 / 背景绳保留沿用旧底图 / 本地兜底），不整批重复送云；非压主体绳段（顶部悬空绳、地面层底绳、背景红绳红柱身后绳网）保留不擦。
   3. 主体增强：局部对比度 + 轮廓锐化，背景不跟着锐化；可做一次生成式增强 / AI 补像素抢救。
   4. 叠加标注：底图宽 ≥1600px、PNG 高质量；网格定位后画红圈 / 绿箭头 / 标签 / 时间码；标签先画主体外接框、框外空白落位。
 - **本模块不做**：不改写模块②的技术结论；不生成报告正文。
@@ -26,8 +26,8 @@
   - `cloud/`：阶段二云端清理图 + G2 逐帧定档表；废图留档；
   - `base_final/`：混合批次定档底图归集；
   - `标注截图/`：最终成卡。
-- **成卡数量**：每段下限 5、常规 5~10、素材优秀可 ≤20（结论帧优先；待复核示意帧图题标注"待复核·慢放"；11~20 记 WARN 并留痕放宽理由）。
-- **脚本**：`cards/scripts/annotate_cards.py`（PIL 标注模板）、`cards/scripts/rework_cards.py`（帧池重选打分闭环）、`cards/scripts/rework_draft.py`（本地再处理草稿闭环）。
-- **私有规范**：`cards/references/card-workflow.md`（成卡工作流与返工闭环）、`cards/references/cleanup-guide.md`（两层绳判定、最小干预、移除 / 压淡兜底、换帧决策、翻车对策、多轮返工）、`cards/references/annotation-spec.md`（标注元素、三类文案、落位优先级与边距、坐标法、占比规格）、`cards/references/cloud-cleanup-candidates.md`（云端清理候选档记录）。
-- **闸门校验**：`common/scripts/check_gate.py --stage 3`。
+- **成卡数量**：每段下限 10、常规 10~15、素材优秀可 ≤30（结论帧优先；待复核示意帧图题标注"待复核·慢放"；16~30 记 WARN 并留痕放宽理由）。
+- **脚本**：`cards/scripts/annotate_cards.py`（PIL 标注模板）、`cards/scripts/rework_cards.py`（帧池重选打分闭环）、`cards/scripts/rework_draft.py`（本地再处理草稿闭环）、`cards/scripts/cloud_erase.py`（腾讯混元局部消除适配器骨架：凭证本机环境变量 / 私有 env 读取，缺凭证走本地兜底，不伪造云端图）；多轮台账聚合 `common/scripts/rework_rounds.py`（逐轮动作 / 采纳 / 收敛判据）。
+- **私有规范**：`cards/references/card-workflow.md`（成卡工作流与返工闭环）、`cards/references/cleanup-guide.md`（两层绳判定、最小干预、移除 / 压淡兜底、换帧决策、翻车对策、多轮返工）、`cards/references/annotation-spec.md`（标注元素、三类文案、落位优先级与边距、坐标法、占比规格）、`cards/references/cloud-cleanup-candidates.md`（云端清理候选档记录）、`cards/references/cloud-credentials.md`（腾讯云凭证变量、私有 env 填写与隐私边界，不含密钥值）。
+- **闸门校验**：`common/scripts/check_gate.py --stage 3`；逐张六点台账 `common/scripts/card_acceptance.py`（L1 回填 + L2 留痕位，FAIL 阻断、未核验不放行）。
 - **交付留痕**：每卡动作（采用 / 兜底 / 残留 WARN）与返工轮次记入批次；检查记录写入 `stage-checklist.md`。

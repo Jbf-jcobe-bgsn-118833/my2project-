@@ -243,6 +243,30 @@ body { display: flex; min-height: 100vh; }
 .rw-resampled { color: var(--ok); background: var(--ok-soft); border: 1px solid #bbf7d0; }
 .rw-kept { color: var(--hold); background: var(--hold-soft); border: 1px solid var(--line); }
 .rw-blocked { color: var(--warn); background: var(--warn-soft); border: 1px solid #fde68a; }
+.rw-adopted { color: var(--ok); background: var(--ok-soft); border: 1px solid #bbf7d0; }
+.rw-open { color: var(--hold); background: var(--hold-soft); border: 1px solid var(--line); }
+.rw-stagnant { color: var(--bad); background: var(--bad-soft); border: 1px solid #fecaca; }
+.rw-exhausted { color: var(--bad); background: var(--bad-soft); border: 1px solid #fecaca; }
+/* 建议送云端：本地已达上限（停滞 / 超轮次），蓝色提示区别于红色阻断态 */
+.rw-cloud-limit { color: var(--primary); background: var(--primary-soft); border: 1px solid #bfdbfe; }
+
+/* 不合格原因标签（多标签，跨组重复出现） */
+.tag-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.tag-chip {
+  font-size: 11px; line-height: 1.4; border-radius: 7px; padding: 2px 8px;
+  color: var(--warn); background: var(--warn-soft); border: 1px solid #fde68a;
+}
+.tag-pending { color: var(--hold); background: var(--hold-soft); border: 1px solid var(--line); }
+
+/* 定向返工复选框 */
+.card-check {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px 0;
+  font-size: 12px; color: var(--sub); cursor: pointer;
+}
+.card-check-box { width: 15px; height: 15px; accent-color: var(--primary); }
+
+/* 建议送云端分区：左侧强调边框 */
+.cloud-limit-zone { border-left: 3px solid var(--primary); }
 
 .verdict { display: flex; gap: 6px; padding: 0 10px 10px; }
 .verdict button {

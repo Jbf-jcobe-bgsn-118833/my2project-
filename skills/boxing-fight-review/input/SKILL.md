@@ -16,6 +16,7 @@
 ## 处理边界
 
 - **本模块做**：素材侦察（时长 / 分辨率 / 帧率、机位与遮挡）；概览抽帧（分级限速）；主体识别（对照护胸 / 护腿 / 头盔 / 服装 / 拳套锁定主角，排除场边人员）。
+- **元数据取数（A1 只读辅助）**：先跑 `input/scripts/probe_metadata.py` 归一化取时长 / 分辨率 / 帧率 / 编码 / 音频 / 体积，对齐 `meta.videos[]`；云端 `probe-video-metadata` 在册时由调度方显式调用、异步轮询终态、回包落盘并入，不在册或失败回退本地 ffprobe。`scene`（训练 / 实战 / 比赛）与 `helmet` 不由脚本推断，由节点一人工登记；字段缺失不臆造，损坏 / 过短素材按准入门槛处置。
 - **本模块不做**：不下技术动作结论；不生成标注卡；不写报告。
 - **红线口径**：概览帧只用于定位，不在概览帧上下结论；看不清 / 被挡归入"证据不足"，不硬下结论。
 
@@ -24,7 +25,7 @@
 - **产物路径**：
   - 概览帧落 `frames/overview/<视频槽位>/`；
   - 主角特征卡（稳定识别特征 + 口径边界）+ 前置评估（年龄、训练阶段、本次重点、低龄难度预期）+ 候选时间码清单，交接给模块②。
-- **脚本**：`input/scripts/extract_frames.sh`（分级限速概览扫描 + 精读单帧命令模板）、`input/scripts/frame_index.py`（帧级索引、场景帧差、近重复标注、候选预算子采样，只标注不删帧）。
+- **脚本**：`input/scripts/extract_frames.sh`（分级限速概览扫描 + 精读单帧命令模板）、`input/scripts/frame_index.py`（帧级索引、场景帧差、近重复标注、候选预算子采样，只标注不删帧）、`input/scripts/probe_metadata.py`（A1 元数据归一化：本地 ffprobe 为主，可选外部 probe 回包并入，输出对齐 `meta.videos[]`）。
 - **私有规范**：`input/references/input-requirements.md`（准入门槛、必需 / 可选输入、缺失分支）、`input/references/identification-and-bounds.md`（主体识别清单、口径边界、受限备注写法）。
 - **闸门校验**：`common/scripts/check_gate.py --stage 1`；检查记录写入批次 `stage-checklist.md`。
 - **交付留痕**：候选时间码、主体特征与存疑项落批次目录，供模块二复核。

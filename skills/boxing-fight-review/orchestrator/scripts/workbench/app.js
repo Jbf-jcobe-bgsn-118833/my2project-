@@ -5,6 +5,10 @@ let DATA = null;
 let currentNode = "1";
 let cardFilter = "all";
 const collapsedGroups = new Set();
+// 定向返工勾选集（前端内存，存成卡文件名；提交时按当前批次现存卡过滤）
+const selectedCards = new Set();
+// 不合格原因分组固定顺序（与后端 POINT_TAG 对应）；一张卡多标签，跨组重复出现
+const TAG_GROUPS = ["遮挡", "残留", "不完整", "占比", "避让"];
 // 最近一次脚本结果文案；面板重建后回填，避免被重渲染冲掉
 const lastHint = {};
 const HINT_EL = { "1": "extractHint", "2": "analyzeHint", "3": "reworkHint", "4": "reportHint" };
@@ -58,7 +62,7 @@ const NODE_BRIEF = {
       "分辨率：底图宽 ≥1600px；JPG 单卡 ≥500KB；素材受限记 WARN",
       "标签安全边距 12–16px；不超界、不叠压",
       "文案：问题卡两行（当前问题 + 正确做法）、亮点卡单行、占位卡两行（待复核 + 正确做法，不下定论）；备选纠正 ≤2 条",
-      "每段精读底图 ≥5 张；成卡合计下限 5、常规 5~10、优秀可 ≤20（11~20 记 WARN 并留痕）；占位卡不计合格",
+      "每段精读底图 ≥10 张；成卡合计下限 10、常规 10~15、优秀可 ≤30（16~30 记 WARN 并留痕）；占位卡不计合格",
       "通过标准：清晰度、占比、避让全部达标",
     ],
   },
@@ -68,7 +72,7 @@ const NODE_BRIEF = {
       "一条一纠正，备选 ≤2；不写“提高意识”类空目标",
     ],
     acceptance: [
-      "每段成稿 ≥3 页 A4（折算：≥5 图 + 分段正文 ≥400 字）",
+      "每段成稿 5~15 页 A4（折算：10~30 图 + 分段正文 800~2000 字）",
       "核查表九维度齐全（缺维度 FAIL）；训练表固定 4 列头、建议项 ≥5 行",
       "教学闭环 WHAT → SO WHAT → NOW WHAT 字段齐全；孩子话字段存在、无术语词",
       "条目与成卡逐一对应，时间码 / 部位 / 证据帧一致",
@@ -146,8 +150,21 @@ function updateReworkBtn() {
   const rb = $("#btnRework");
   if (!rb) return;
   const c = counts();
-  rb.textContent = `整批返工不合格卡（${c.pending} 张）`;
+  rb.textContent = `整批返工·自动多轮（${c.pending} 张）`;
   rb.disabled = !c.pending;
+}
+
+// 勾选返工按钮：仅统计当前批次现存卡中被勾选的数量
+function selectedList() {
+  const files = new Set((DATA.cards || []).map(x => x.file));
+  return (DATA.cards || []).filter(x => selectedCards.has(x.file) && files.has(x.file));
+}
+function updateSelectedBtn() {
+  const sb = $("#btnReworkSelected");
+  if (!sb) return;
+  const n = selectedList().length;
+  sb.textContent = `返工勾选卡（${n} 张）`;
+  sb.disabled = !n;
 }
 
 // 采纳 / 撤销暂存按钮计数与启用态随判定联动
@@ -336,6 +353,8 @@ function issuesHtml(list) {
         <div class="note">${meta}</div>
         ${it.observation ? `<div class="note">现象：${escapeHtml(it.observation)}</div>` : ""}
         ${it.standard_action ? `<div class="note">正确做法：${escapeHtml(it.standard_action)}</div>` : ""}
+        ${it.drill ? `<div class="note">练习方法：${escapeHtml(it.drill)}</div>` : ""}
+        ${it.acceptance ? `<div class="note">达标检查：${escapeHtml(it.acceptance)}</div>` : ""}
         ${it.kid_line ? `<div class="note">孩子话：${escapeHtml(it.kid_line)}</div>` : ""}
       </div>
     </div>`;
@@ -355,6 +374,79 @@ function rwLabel(c) {
     case "blocked": return `受阻：${c.rework_reason || "本地无框可依，待近景素材或云端清理"}`;
     default: return "";
   }
+}
+
+// 六点验收台账徽标：overall ∈ PASS/WARN/FAIL/未核验；无台账字段不显示
+const ACCEPT_CLASS = { PASS: "PASS", WARN: "WARN", FAIL: "FAIL", "未核验": "SKIP" };
+const ACCEPT_TEXT = { PASS: "验收合格", WARN: "验收受限", FAIL: "验收不达标", "未核验": "待L2复核" };
+function acceptanceBadge(c) {
+  const v = c.acceptance_overall || "";
+  if (!v) return "";
+  const cls = ACCEPT_CLASS[v] || "SKIP";
+  return `<span class="badge ${cls}">${escapeHtml(ACCEPT_TEXT[v] || v)}</span>`;
+}
+
+// 返工台账状态徽标：adopted/open/blocked/stagnant/exhausted
+const ROUND_TAG = {
+  adopted: ["rw-adopted", "已采纳"],
+  open: ["rw-open", "待处理"],
+  blocked: ["rw-blocked", "受阻"],
+  stagnant: ["rw-stagnant", "停滞"],
+  exhausted: ["rw-exhausted", "超轮次"],
+};
+function roundsBadge(c) {
+  const s = c.rework_status || "";
+  if (!s || !ROUND_TAG[s]) return "";
+  const [cls, label] = ROUND_TAG[s];
+  const round = c.rework_last_round ? ` · 第${c.rework_last_round}轮` : "";
+  return `<span class="rework-tag ${cls}">${escapeHtml(label)}${round}</span>`;
+}
+
+// 不合格原因标签：多标签；pending_tags（未核验）对应标签标“待复核”，不算已判不合格
+function tagChips(c) {
+  const tags = c.tags || [];
+  if (!tags.length) return "";
+  const pending = new Set(c.pending_tags || []);
+  return tags.map(t => {
+    const cls = pending.has(t) ? "tag-chip tag-pending" : "tag-chip";
+    const tip = pending.has(t) ? "·待复核" : "";
+    return `<span class="${cls}">${escapeHtml(t)}${tip}</span>`;
+  }).join("");
+}
+
+// 本地已达上限徽标：停滞 / 超轮次卡 → 建议人工送云端擦除补全（不自动调云）
+function limitBadge(c) {
+  if (!c.local_limit) return "";
+  return `<span class="rework-tag rw-cloud-limit" title="本地返工停滞 / 达轮次上限，再循环已无法改进">建议云端</span>`;
+}
+
+// 节点三台账汇总条：验收四态 + 返工五态与收敛标记；台账缺失返回空串
+function ledgerSummaryHtml(node) {
+  const acc = node.acceptance || {};
+  const rc = node.rework_rounds || {};
+  const accC = acc.counts || {};
+  const rdC = rc.counts || {};
+  const hasAcc = ["PASS", "WARN", "FAIL", "未核验"].some(k => accC[k]);
+  const hasRc = Object.keys(rdC || {}).length > 0;
+  if (!hasAcc && !hasRc) return "";
+  const badges = [];
+  if (hasAcc) {
+    badges.push(`<span class="badge PASS">验收 PASS ${accC.PASS || 0}</span>`);
+    badges.push(`<span class="badge WARN">受限 ${accC.WARN || 0}</span>`);
+    badges.push(`<span class="badge FAIL">不达标 ${accC.FAIL || 0}</span>`);
+    badges.push(`<span class="badge SKIP">待复核 ${accC["未核验"] || 0}</span>`);
+  }
+  if (hasRc) {
+    badges.push(`<span class="rework-tag rw-adopted">采纳 ${rdC.adopted || 0}</span>`);
+    badges.push(`<span class="rework-tag rw-open">待处理 ${rdC.open || 0}</span>`);
+    badges.push(`<span class="rework-tag rw-blocked">受阻 ${rdC.blocked || 0}</span>`);
+    if (rdC.stagnant) badges.push(`<span class="rework-tag rw-stagnant">停滞 ${rdC.stagnant}</span>`);
+    if (rdC.exhausted) badges.push(`<span class="rework-tag rw-exhausted">超轮次 ${rdC.exhausted}</span>`);
+    badges.push(rc.converged
+      ? `<span class="badge PASS">返工收敛</span>`
+      : `<span class="badge SKIP">未收敛</span>`);
+  }
+  return `<div class="stage-summary ledger-summary">${badges.join("")}</div>`;
 }
 
 function draftCompareHtml(c) {
@@ -433,8 +525,10 @@ function approvedCardHtml(c) {
       <div class="meta">
         <div class="dim">${escapeHtml(c.dimension || c.kind)}</div>
         <div class="note">${escapeHtml(c.note || c.visible_detail || "")}</div>
+        <div class="tag-row">${tagChips(c)}</div>
         ${c.verdict === "approved" ? `<div class="rework-tag rw-resampled">已采纳合格</div>` : ""}
         ${c.rework_action ? `<div class="rework-tag rw-${c.rework_action}">${escapeHtml(rwLabel(c))}</div>` : ""}
+        ${acceptanceBadge(c)}${roundsBadge(c)}${limitBadge(c)}
       </div>
       ${draftCompareHtml(c)}
       ${cloudCompareHtml(c)}
@@ -445,14 +539,18 @@ function approvedCardHtml(c) {
 // 下区返工对照卡：只展示处理后新图，去掉重复原图；问题描述与改进意见自动带出
 function reworkCardHtml(c) {
   const img = reworkMainImage(c);
+  const checked = selectedCards.has(c.file) ? "checked" : "";
   return `
     <div class="review-card" data-file="${escapeHtml(c.file)}">
+      <label class="card-check"><input type="checkbox" class="card-check-box" data-file="${escapeHtml(c.file)}" ${checked}> 选中标返</label>
       <img src="${artifactUrl(img.url)}" alt="${escapeHtml(img.alt)}" loading="lazy">
       <div class="meta">
         <div class="dim">${escapeHtml(c.dimension || c.kind)}</div>
         <div class="note">${escapeHtml(c.note || c.visible_detail || "")}</div>
+        <div class="tag-row">${tagChips(c)}</div>
         ${c.verdict === "approved" ? `<div class="rework-tag rw-resampled">已采纳合格</div>` : ""}
         ${c.rework_action ? `<div class="rework-tag rw-${c.rework_action}">${escapeHtml(rwLabel(c))}</div>` : ""}
+        ${acceptanceBadge(c)}${roundsBadge(c)}${limitBadge(c)}
       </div>
       ${reworkActionsHtml(c)}
       ${verdictHtml(c)}
@@ -469,6 +567,34 @@ function cardGrid(list) {
   return `<div class="card-grid">` + list.map(cardHtml).join("") + `</div>`;
 }
 
+// 待处理卡按不合格原因分组：一卡多标签，跨组重复出现；无标签归“台账待生成”
+function groupedCardsHtml(list) {
+  if (!list.length) return `<div class="hint">当前筛选暂无卡片</div>`;
+  const byGroup = {};
+  const ungrouped = [];
+  for (const c of list) {
+    const tags = c.tags || [];
+    if (!tags.length) { ungrouped.push(c); continue; }
+    for (const t of tags) (byGroup[t] = byGroup[t] || []).push(c);
+  }
+  let html = "";
+  for (const g of TAG_GROUPS) {
+    const arr = byGroup[g];
+    if (!arr || !arr.length) continue;
+    html += `<div class="frame-group">
+      <div class="group-head">${escapeHtml(g)} · ${arr.length} 张</div>
+      <div class="card-grid">${arr.map(cardHtml).join("")}</div>
+    </div>`;
+  }
+  if (ungrouped.length) {
+    html += `<div class="frame-group">
+      <div class="group-head">未分类 · 台账待生成 · ${ungrouped.length} 张</div>
+      <div class="card-grid">${ungrouped.map(cardHtml).join("")}</div>
+    </div>`;
+  }
+  return html;
+}
+
 function cardsHtml(cards) {
   if (!cards.length) return `<div class="hint">暂无成卡</div>`;
   const visible = (c) => {
@@ -476,8 +602,7 @@ function cardsHtml(cards) {
     return (c.verdict || "") === cardFilter;
   };
   const list = cards.filter(visible);
-  if (!list.length) return `<div class="hint">当前筛选暂无卡片</div>`;
-  return `<div class="card-grid">` + list.map(cardHtml).join("") + `</div>`;
+  return groupedCardsHtml(list);
 }
 
 // 闸门卡级标记区：展示 FAIL/WARN 未达标成卡与来源检查项；并入返工走现有 pending 链路
@@ -594,14 +719,21 @@ function bodyFor(node) {
     const { approved, rest } = splitApproved(node.cards);
     const round = node.backup_round || 0;
     const marks = node.gate_mark || [];
+    const pendingN = (node.acceptance && node.acceptance.counts && node.acceptance.counts["未核验"]) || 0;
+    const limitFiles = node.cloud_limit || [];
+    const limitCards = (node.cards || []).filter(x => limitFiles.includes(x.file));
+    const limitListHtml = limitCards.map(x =>
+      `<div class="note">${escapeHtml(x.file)}${(x.tags || []).length ? "（" + escapeHtml(x.tags.join("、")) + "）" : ""}</div>`).join("");
     return `
       <div class="stage-summary">
         <span class="badge PASS">已合格 ${c.approved}</span>
         <span class="badge WARN">暂存 ${c.staged}</span>
         <span class="badge FAIL">不合格 ${c.pending}</span>
         <span class="badge SKIP">待确认 ${c.review}</span>
+        ${pendingN ? `<span class="badge SKIP">待 L2 复核 ${pendingN}</span>` : ""}
         ${round ? `<span class="badge SKIP">返工/备份第 ${round} 轮</span>` : ""}
       </div>
+      ${ledgerSummaryHtml(node)}
       ${gateMarkHtml(marks)}
       <div class="zone">
         <div class="zone-head"><div class="block-title">已合格（合格 ${c.approved} / 暂存 ${c.staged}）</div></div>
@@ -612,8 +744,9 @@ function bodyFor(node) {
         ${filterBarHtml()}
         ${cardsHtml(rest)}
         <div class="actions" style="margin-top:16px">
-          <button class="btn" id="btnRework" ${c.pending ? "" : "disabled"}>整批返工不合格卡（${c.pending} 张）</button>
-          <span class="hint" id="reworkHint">先在帧池内重选更优帧，再对有主体框的卡本地重绘草稿；采用前对照原卡，原卡自动备份可回退；擦除类杂物需云端清理</span>
+          <button class="btn" id="btnRework" ${c.pending ? "" : "disabled"}>整批返工·自动多轮（${c.pending} 张）</button>
+          <button class="btn" id="btnReworkSelected" disabled>返工勾选卡（0 张）</button>
+          <span class="hint" id="reworkHint">整批自动循环至多 3 轮：帧池重选 → 本地草稿，收敛 / 停滞两轮 / 超限 / 受阻即停转人工；采用前对照原卡，原卡自动备份可回退；擦除类杂物仍需人工送云端清理</span>
         </div>
         <div class="actions" style="margin-top:12px">
           <button class="btn primary" id="btnAdoptStaged" ${c.staged ? "" : "disabled"}>确认采纳暂存（${c.staged} 张）</button>
@@ -622,7 +755,12 @@ function bodyFor(node) {
           <button class="btn" id="btnDownloadReview">下载判定清单</button>
         </div>
         <span class="hint">暂存合格不进入最终清单；采纳后才计入合格清单并回流报告。待确认卡不阻断。</span>
-      </div>`;
+      </div>
+      ${limitCards.length ? `<div class="zone cloud-limit-zone">
+        <div class="zone-head"><div class="block-title">建议送云端（本地已达上限 · ${limitCards.length} 张）</div></div>
+        <div class="note">以下卡本地返工停滞 / 达轮次上限，再循环已无法改进；建议人工送云端擦除补全，工作台不自动调用云端。</div>
+        ${limitListHtml}
+      </div>` : ""}`;
   }
   return `
     <div class="actions">
@@ -638,6 +776,7 @@ function renderPanel() {
   app.innerHTML = "";
   DATA.nodes.forEach(node => app.appendChild(nodeBlock(node, () => bodyFor(node))));
   bindEvents();
+  updateSelectedBtn();
   // 面板重建后回填最近一次脚本结果提示
   Object.keys(HINT_EL).forEach(n => {
     const el = document.getElementById(HINT_EL[n]);
@@ -756,6 +895,20 @@ function gateText(j) {
   return bits.length ? `；闸门：${bits.join(" / ")}` : "";
 }
 
+// 自动多轮循环停止原因（后端 stop_reason）：收敛 / 定向单轮 / 停滞转人工 / 超限降级 / 受阻 / 达上限
+function stopReasonText(j) {
+  const sr = (j && j.stop_reason) || "";
+  if (!sr || sr === "converged") return "；已收敛";
+  if (sr === "single") return "；定向单轮";
+  if (sr === "round_limit") return "；达轮次上限仍未收敛，转人工";
+  if (sr.startsWith("manual:")) {
+    const map = { stagnant: "停滞两轮无进展，转人工", exhausted: "达轮次上限，转离线降级占位", blocked: "受阻待近景帧" };
+    const parts = sr.slice(7).split(",").map(k => map[k] || k);
+    return "；" + parts.join("、");
+  }
+  return "";
+}
+
 function bindEvents() {
   // 三态判定
   document.querySelectorAll(".verdict button").forEach(btn => {
@@ -763,7 +916,7 @@ function bindEvents() {
       const wrap = btn.closest(".verdict");
       wrap.querySelectorAll("button").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
-      saveState().then(r => { if (r.ok) { syncLocalData(); renderStat(); updateReworkBtn(); updateStagedBtns(); } });
+      saveState().then(r => { if (r.ok) { syncLocalData(); renderStat(); updateReworkBtn(); updateStagedBtns(); updateSelectedBtn(); } });
     });
   });
   // 理由：先同步到前端 DATA（返工清单读取 reason），再写回后端
@@ -957,25 +1110,34 @@ function bindEvents() {
   // 节点三：返工不合格卡
   const gateMark = $("#btnGateMark");
   if (gateMark) gateMark.addEventListener("click", adoptGateMarks);
-  const rework = $("#btnRework");
-  if (rework) rework.addEventListener("click", async () => {
-    const pending = (DATA.cards || []).filter(c => (c.verdict || "") === "pending");
-    if (!pending.length) { lastHint["3"] = "无不合格卡需要返工。"; $("#reworkHint").textContent = lastHint["3"]; return; }
-    rework.disabled = true;
+  // 共用返工：targets 为待返工卡对象清单；targeted=true 定向单轮（传 cards），
+  // targeted=false 整批自动多轮循环（不传 cards，由后端按台账判轮次）
+  async function runReworkCards(targets, btn, opts) {
+    const targeted = !!(opts && opts.targeted);
+    if (!targets.length) {
+      lastHint["3"] = "无不合格卡需要返工。";
+      const h = $("#reworkHint"); if (h) h.textContent = lastHint["3"];
+      return;
+    }
+    if (btn) btn.disabled = true;
     lastHint["3"] = "正在处理不合格卡草稿…";
-    $("#reworkHint").textContent = lastHint["3"];
+    const hint = $("#reworkHint"); if (hint) hint.textContent = lastHint["3"];
     let j = null;
     try {
-      const cards = pending.map(c => ({
-        file: c.file, video: c.video, frame: c.frame,
-        dimension: c.dimension, reason: c.reason, note: c.review_note || "",
-      }));
-      j = await runNode("3", { action: "rework", cards });
+      const payload = { action: "rework" };
+      if (targeted) {
+        payload.cards = targets.map(c => ({
+          file: c.file, video: c.video, frame: c.frame,
+          dimension: c.dimension, reason: c.reason, note: c.review_note || "",
+        }));
+      }
+      j = await runNode("3", payload);
       if (j.skipped) {
         lastHint["3"] = j.message || "无不合格卡。";
       } else if (j.ok && j.summary) {
+        const rounds = j.rounds_run ? `（共 ${j.rounds_run} 轮）` : "";
         lastHint["3"] =
-          `返工完成：就绪 ${j.summary.resampled} / 保留 ${j.summary.kept} / 受阻 ${j.summary.blocked}；草稿回页面复核${gateText(j)}`;
+          `返工完成${rounds}：就绪 ${j.summary.resampled} / 保留 ${j.summary.kept} / 受阻 ${j.summary.blocked}${stopReasonText(j)}；草稿回页面复核${gateText(j)}`;
       } else {
         const runs = (j.run && [j.run.cards, j.run.draft]) || [];
         const errs = runs.map(r => r && r.stderr).filter(Boolean).join("；");
@@ -984,10 +1146,29 @@ function bindEvents() {
     } catch (err) {
       lastHint["3"] = "返工未完成：" + (err && err.message || err);
     } finally {
-      $("#reworkHint").textContent = lastHint["3"];
-      rework.disabled = false;
+      const h2 = $("#reworkHint"); if (h2) h2.textContent = lastHint["3"];
+      if (btn) btn.disabled = false;
     }
     loadBatch();
+  }
+  const rework = $("#btnRework");
+  if (rework) rework.addEventListener("click", () => {
+    const pending = (DATA.cards || []).filter(c => (c.verdict || "") === "pending");
+    // 整批：自动多轮循环（不传 cards，由后端按台账判轮次）
+    runReworkCards(pending, rework, { targeted: false });
+  });
+  // 勾选定向返工：只返工勾选集中现存卡，单轮不循环
+  const reworkSelected = $("#btnReworkSelected");
+  if (reworkSelected) reworkSelected.addEventListener("click", () => {
+    runReworkCards(selectedList(), reworkSelected, { targeted: true });
+  });
+  // 复选框勾选状态维护
+  document.querySelectorAll(".card-check-box").forEach(box => {
+    box.addEventListener("change", () => {
+      const f = box.dataset.file;
+      if (box.checked) selectedCards.add(f); else selectedCards.delete(f);
+      updateSelectedBtn();
+    });
   });
 
   // 下载判定清单 card-review.json

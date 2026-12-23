@@ -1,0 +1,107 @@
+{
+  "schema_version": "1.48",
+  "note": "集中可调阈值；枚举集合 / 词表 / 正则 / 文案常量仍留在脚本内。脚本读取时 JSON 缺键回退脚本内默认，向后兼容旧批次。取景外扩分横纵：横向 expand_min/max（按框宽），纵向 expand_v_min/max（上、下各按框高）；旧单键 expand 与 crop_expand_default 保留兼容。",
+
+  "detect": {
+    "rope_s_min": 70,
+    "rope_v_min": 60,
+    "blue_h": [95, 135],
+    "red_h": [[0, 8], [172, 179]],
+    "rope_heavy": 0.10,
+    "rope_light": 0.03,
+    "edge_margin": 8,
+    "min_area_frac": 0.01,
+    "sharpness_low": 60
+  },
+
+  "ort": {
+    "enabled": true,
+    "engine": "ort-yolo",
+    "model_path": "common/models/yolov8n.onnx",
+    "model_bytes": 12851049,
+    "model_sha256": "1e83cfd038489d045e87a624bcab08f210ca031857f727de6af55761ae0f010c",
+    "input_size": 640,
+    "person_class": 0,
+    "conf_low": 0.30,
+    "conf_hero": 0.60,
+    "nms": 0.45,
+    "max_hero": 2,
+    "fallback_on_miss": true,
+    "note": "只输出 person 候选框 / 置信 / 身高占比；不区分敌我，不判完整 / 遮挡 / 清晰度，不定位移除他人。归属与六项门禁由规则主干 + L2 复核。"
+  },
+
+  "gate": {
+    "min_width_px": 1600,
+    "min_jpg_bytes": 512000,
+    "max_cards_per_video": 30,
+    "cards_warn_from": 16,
+    "min_native_height_px": 200,
+    "min_frames_per_video": 10,
+    "min_subject_height_ratio": 0.50,
+    "expand_min": 0.20,
+    "expand_max": 0.50,
+    "expand_v_min": 0.20,
+    "expand_v_max": 0.30,
+    "label_margin_px": 14,
+    "label_intersection_check": true,
+    "subject_edge_margin_px": 8,
+    "native_restricted_width": 1280,
+    "min_segment_words": 800,
+    "max_segment_words": 2000,
+    "min_cards_total": 10,
+    "min_training_rows": 5,
+    "max_alternatives": 2,
+    "low_sharpness": 60,
+    "border_strip_px": 3,
+    "border_white_frac": 0.30,
+    "subject_sharpness_min": 60,
+    "bystander_warn": 3,
+    "crop_enabled": true,
+    "crop_expand_default": 0.25,
+    "crop_expand_h_default": 0.25,
+    "crop_expand_v_default": 0.25,
+    "subject_ratio_target": 0.50,
+    "calibrated": false,
+    "calibration_version": "1.0",
+    "calibration_note": "阈值未标校准前，闸门给\"未校准\" WARN 提示（不阻断交付）；误杀率 / 漏放率指标仅作回归参考。"
+  },
+
+  "cleanup": {
+    "primary_path": "hunyuan_mask",
+    "fallback": "local_fade",
+    "cloud_min_width_px": 1600,
+    "hunyuan_status": "local_resolution_capped_1024",
+    "privacy_order": ["local_first", "mosaic_then_send", "hold", "blocked"],
+    "note": "本地优先，本地过不了验收才上云；云端擦除唯一通道为腾讯混元 mask 局部消除(ImageInpaintingRemoval)，阿里/火山/平台指令型不接入。候选先过失真复核，再与本地底图并排对比、L3 择优，不自动回灌；混元回包固定约1024长边记 below_resolution，受限候选择优采用须上采样并备注受限。隐私顺序: 本地优先 -> mosaic_then_send 打码后送 -> hold/blocked 不上云；个案原图上云须单独书面知情确认。每批送云前先确认收费状态、不自动扣费；不开训练 opt-in、CAM 最小授权。"
+  },
+
+  "assist": {
+    "readonly": {
+      "metadata": {
+        "enabled": true,
+        "provider": "ffprobe_local",
+        "cloud_tool": "probe-video-metadata",
+        "cloud_status": "not_mounted",
+        "fallback": "ffprobe_local",
+        "note": "A1 元数据只读探测：本地 ffprobe 归一化为主（input/scripts/probe_metadata.py）；云端 probe-video-metadata 当前未挂载，工具恢复后由 agent 显式调用、异步轮询终态、回包落盘并入；scene/helmet 不由脚本推断，由节点一人工登记。字段缺失不臆造。"
+      }
+    }
+  },
+
+  "rewrite": {
+    "enabled": false,
+    "default_off": true,
+    "requires_explicit_consent": true,
+    "gate": ["失真信号清单", "附加标记/水印核查"],
+    "fallback": "local",
+    "tools": {
+      "b0_enhance_candidate": {"tool": "enhance-video", "default": false, "scope": "中近景候选", "note": "本地兜底为主路径，云端增强仅候选；清理只作用背景，不损伤主体轮廓/动作/护具清晰度/肢体数量。"},
+      "b1_face_blur_video": {"tool": "face-blur-video", "default": false, "note": "远景小脸/侧脸/遮挡脸漏检，不能保证背景成人面部 100% 覆盖；误伤主体（打在主角脸上）即弃用，漏检回本地手动标框。"},
+      "b2_face_blur_image": {"tool": "face-blur-image", "default": false, "note": "输出带附加标记，正式卡不可直接用其结果；标记未去除即回灌视为不合格，弃用回本地打码。"},
+      "b3_video_enhance": {"tool": "enhance-video", "default": false, "note": "仅中近景素材候选；不替代选帧/紧裁/慢放复核，不放大远景、不承诺救回源片本来看不清的细节；失真或收益不足回本地锐化。"},
+      "b4_slim_image": {"tool": "slim-image", "default": false, "note": "仅大图/PNG 轻度降体积，小 jpg 不用；回灌前核查附加标记/水印，画质下降或标记未清回本地压缩。"},
+      "b5_gen_erase": {"tool": "cloud_erase.py（混元 mask 型，唯一云端通道）", "default": false, "scope": "近景/中近景干净素材候选", "note": "生成式去绳/去人/杂物候选：混元 mask 型适配器 cards/scripts/cloud_erase.py；阿里/火山/平台 image_edit 指令型不接入。仅近景/中近景、背景人员能干净裁出框外才试点；送云前按 cleanup-guide 裁剪排除分流，hold/blocked 不发请求；候选先过失真清单（补像素幻觉/姿态漂移/串人/绳柱残留/护具变色/多肢体）+ 附加标记核查，再与本地底图并排对比、L3 择优，不自动回灌；below_resolution/隐私不达标回本地兜底。归类与细则见 cloud-tool-boundaries.md B5。"}
+    },
+    "note": "B 类改写默认关闭、不进自动链路；人工显式点名才触发，调用前先给边界与风险提示；回灌前必须过失真信号清单 + 附加标记/水印核查，不通过一律退回自研本地处理。工作台 B 类显式触发入口待后续立项（backlog）。"
+  }
+}

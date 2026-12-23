@@ -54,12 +54,28 @@ SCRIPT_MODULE = {
     "frame_index.py": "input",
     "detect_subjects.py": "common",
     "check_gate.py": "common",
+    "rework_rounds.py": "common",
     "rework_cards.py": "cards",
     "rework_draft.py": "cards",
     "build_report.py": "report",
 }
 CARD_DIR = "标注截图"
 STAGE_DIR = "rework-stage"
+# 六点验收台账与多轮返工台账（P0 脚本产出，工作台只读回显，不写回）
+ACCEPTANCE_FILE = "card-acceptance.json"
+ROUNDS_FILE = "rework-rounds.json"
+# 六点项 → 不合格原因分组标签（多标签，一张卡可命中多类，跨组重复出现）
+# 项1 取景/占比、项2 双方完整、项3 正面遮挡、项4 文字避让、项5 人员杂物残留
+POINT_TAG = {"1": "占比", "2": "不完整", "3": "遮挡", "4": "避让", "5": "残留"}
+# 严格项（2/3/5）：WARN 不纳入分组，仅 FAIL/未核验纳入；占比/避让(1/4) 的 WARN 也纳入
+STRICT_TAG_POINTS = {"2", "3", "5"}
+# 本地上限台账状态：连续两轮停滞 / 达轮次上限仍未采纳 → 本地再循环已无法改进，建议人工送云
+LOCAL_LIMIT_STATUS = {"stagnant", "exhausted"}
+# 自动多轮循环判据（与 rework_rounds.py 默认一致）：单卡最多轮次、连续无进展停滞阈值
+REWORK_ROUND_LIMIT = 5
+REWORK_MAX_STAGNANT = 2
+# 循环停止即转人工 / 离线处置的台账态：停滞、超限、受阻；其余 open 可继续下一轮
+REWORK_STOP_STATUS = {"stagnant", "exhausted", "blocked"}
 # 重置备份目录前缀：整批清空前先复制进该目录；历史重置备份不被反复打包、也不被二次清空
 RESET_BACKUP_PREFIX = "reset-backup-"
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm")
@@ -107,6 +123,168 @@ def safe_join(base, rel):
     if p != base and not p.startswith(base + os.sep):
         abort(403, description="路径越界")
     return p
+
+
+# ---------- 返工换帧联动回写（阶段 C） ----------
+
+_FRAME_RE = re.compile(r"[Vv](\d+)_(\d+(?:\.\d+)?)s")
+
+
+def _common_scripts_dir():
+    return os.path.join(SERVER_DIR, MODULE_SCRIPTS["common"])
+
+
+def _import_detector():
+    """惰性导入 ort 检测器；返回 (detector, reason)，不可用时 detector=None。"""
+    common_dir = _common_scripts_dir()
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    try:
+        import detect_subjects  # noqa: E402
+        return detect_subjects.OrtDetector(), ""
+    except Exception as e:  # noqa: BLE001
+        return None, f"detect 导入失败: {e}"
+
+
+def relocate_subject_boxes(image_path):
+    """在采纳图上 ort 重落双方主体框（height_ratio 前 2）。
+
+    ort 只出 person 全身框、不分敌我；归属 / 完整度仍由 L2 复核。
+    返回 {"boxes": [[x1,y1,x2,y2],...], "engine", "note"}；不可用 / 无检出 boxes 为空。
+    """
+    if not image_path or not os.path.isfile(image_path):
+        return {"boxes": [], "engine": "unavailable", "note": "采纳图不存在，主体框转 L2 人工落框"}
+    det, reason = _import_detector()
+    if det is None:
+        return {"boxes": [], "engine": "unavailable", "note": reason}
+    try:
+        import cv2  # noqa: E402
+        bgr = cv2.imread(image_path)
+        if bgr is None:
+            return {"boxes": [], "engine": getattr(det, "engine", "unavailable"), "note": "读图失败"}
+        dets = det.detect(bgr)
+        ordered = sorted(dets, key=lambda d: d.get("height_ratio", 0), reverse=True)
+        hero = [d["box"] for d in ordered[:2]]
+        if not hero:
+            return {"boxes": [], "engine": det.engine, "note": "ort 无检出，主体框转 L2 人工落框"}
+        return {"boxes": hero, "engine": det.engine,
+                "note": "ort 主体框重落（不分敌我，归属 / 完整度 L2 复核）"}
+    except Exception as e:  # noqa: BLE001
+        return {"boxes": [], "engine": "unavailable", "note": f"主体框重落异常: {e}"}
+
+
+def _frame_video_sec(frame):
+    """帧名 V{N}_<秒>s → (视频号, 秒数)；解析不出返回 (None, None)。"""
+    m = _FRAME_RE.search(os.path.basename(str(frame or "")))
+    if not m:
+        return None, None
+    return m.group(1), round(float(m.group(2)))
+
+
+def _backup_issue_batch(batch_dir):
+    """改前备份 issue-batch.json 到 analyze-backup-<时间戳>/，返回备份目录名。"""
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = os.path.join(batch_dir, f"{ANALYZE_BACKUP_PREFIX}{ts}")
+    os.makedirs(backup_dir, exist_ok=True)
+    src = os.path.join(batch_dir, ISSUE_BATCH_NAME)
+    if os.path.isfile(src):
+        shutil.copy2(src, os.path.join(backup_dir, ISSUE_BATCH_NAME))
+    return os.path.basename(backup_dir)
+
+
+def apply_rework_linkback(batch_dir, card_file, rw, kind, image_path):
+    """采纳换帧后回写 issue-batch：证据帧 / 帧引用 / 主体框 / 返工元信息。
+
+    - 换帧（recommended_frame ≠ current_frame）：回写 evidence_frames、card.frame、interval（单点）、
+      ort 主体框重落；红圈 / 箭头部位标注不自动落，标 parts_pending_manual 转 L2 人工。
+    - 同底图草稿（未换帧）：不改证据帧 / 时间码 / 主体框，仅记返工元信息。
+    定位不到条目 / 字段缺失不崩，记 WARN 留痕。
+    """
+    batch_json = os.path.join(batch_dir, ISSUE_BATCH_NAME)
+    data = read_json(batch_json, None)
+    if not isinstance(data, dict):
+        return {"ok": False, "reason": "issue-batch 不可读，未回写"}
+
+    prev_frame = rw.get("current_frame", "") or ""
+    new_frame = rw.get("recommended_frame") or rw.get("draft", "") or ""
+    resampled = bool(new_frame) and \
+        os.path.basename(str(new_frame)) != os.path.basename(str(prev_frame))
+    relocated = relocate_subject_boxes(image_path) if resampled else None
+
+    stamped = datetime.now().isoformat(timespec="seconds")
+    rework_meta = {
+        "prev_frame": prev_frame,
+        "new_frame": new_frame,
+        "action": rw.get("action", ""),
+        "adopted_kind": kind,
+        "relocated_at": stamped,
+        "parts_status": "parts_pending_manual",
+        "note": "红圈 / 箭头部位标注待新帧人工重定位；主体框 ort 重落，归属 L2 复核",
+    }
+
+    matched = []
+
+    def _sync_card(card, frame):
+        card["frame"] = frame
+        card["evidence"] = frame
+        if relocated is not None:
+            boxes = relocated["boxes"]
+            if boxes:
+                card["subject_box"] = boxes[0]
+                if len(boxes) > 1:
+                    card["opponent_box"] = boxes[1]
+            card["subject_box_engine"] = relocated.get("engine", "")
+            card["subject_box_note"] = relocated.get("note", "")
+        card["annot_status"] = "parts_pending_manual"
+        card["rework"] = dict(rework_meta)
+
+    for it in data.get("issues", []):
+        card = it.get("card") or {}
+        if card.get("file") != card_file:
+            continue
+        matched.append(f"issue {it.get('id', '?')}")
+        if resampled:
+            it["evidence_frames"] = [new_frame]
+            v, sec = _frame_video_sec(new_frame)
+            if v and sec is not None:
+                it["interval"] = f"视频{v} {sec // 60:02d}:{sec % 60:02d}"
+            _sync_card(card, new_frame)
+        else:
+            card.setdefault("rework", dict(rework_meta))
+        it["card"] = card
+
+    for ph in data.get("placeholders", []):
+        if ph.get("file") != card_file:
+            continue
+        matched.append(f"placeholder {ph.get('video', '?')}")
+        if resampled:
+            ph["frame"] = new_frame
+            if isinstance(ph.get("evidence_frames"), list):
+                ph["evidence_frames"] = [new_frame]
+            boxes = (relocated or {}).get("boxes", [])
+            if boxes:
+                ph["subject_box"] = boxes[0]
+                if len(boxes) > 1:
+                    ph["opponent_box"] = boxes[1]
+            ph["subject_box_engine"] = (relocated or {}).get("engine", "")
+            ph["annot_status"] = "parts_pending_manual"
+            ph["rework"] = dict(rework_meta)
+        else:
+            ph.setdefault("rework", dict(rework_meta))
+
+    if not matched:
+        return {"ok": False, "reason": "issue-batch 未定位到该卡，未回写", "matched": []}
+
+    backup_name = _backup_issue_batch(batch_dir)
+    tmp = batch_json + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, batch_json)
+
+    return {"ok": True, "matched": matched, "resampled": resampled,
+            "backup": backup_name,
+            "subject_boxes": (relocated or {}).get("boxes", []),
+            "subject_note": (relocated or {}).get("note", "未换帧，主体框未重落")}
 
 
 def run_script(script, batch_dir, extra_args=None, timeout=300):
@@ -272,8 +450,8 @@ def has_images(dir_path):
                glob.glob(os.path.join(dir_path, "*.png")))
 
 
-# 每段精读候选默认预算（可在调用处调整；概览帧不足则全取）
-DETAIL_BUDGET = 8
+# 每段精读候选默认预算（可在调用处调整；概览帧不足则全取）；区间 12~15 取上限 15
+DETAIL_BUDGET = 15
 
 
 def _uniform_pick(cand, budget):
@@ -457,7 +635,8 @@ def collect_cards(batch_dir, data):
             "kind": card.get("kind") or ("亮点卡" if str(it.get("id", "")).startswith("L") else "问题卡"),
             "video": re.search(r"视频(\d+)", str(cf)).group(0) if re.search(r"视频(\d+)", str(cf)) else "",
             "dimension": it.get("dimension", ""),
-            "frame": card.get("frame") or card.get("evidence") or "",
+            "frame": card.get("frame") or card.get("evidence")
+                     or (it.get("evidence_frames") or [""])[0] or "",
             "standard_action": it.get("standard_action", ""),
             "visible_detail": "",
             "note": "",
@@ -515,6 +694,65 @@ def merge_rework_results(cards_doc, draft_doc, batch_name):
     }
     return {"schema_version": "1.0", "batch": batch_name, "count": len(merged),
             "summary": summary, "results": merged}
+
+
+def write_rework_list(batch_dir, pending):
+    """把待返工卡写定向清单 rework-list.json，供返工脚本按清单过滤。"""
+    rework_list = {"rework": [{
+        "file": c.get("file", ""), "video": c.get("video", ""),
+        "frame": c.get("frame", ""), "dimension": c.get("dimension", ""),
+        "reason": c.get("reason", ""), "note": c.get("note", ""),
+    } for c in pending]}
+    with open(os.path.join(batch_dir, "rework-list.json"), "w", encoding="utf-8") as f:
+        json.dump(rework_list, f, ensure_ascii=False, indent=1)
+
+
+def run_one_rework_round(batch_dir, pending):
+    """跑一轮本地返工：帧池重选 → 本地草稿 → 两路合并 → 云端受阻分流。
+    不覆盖成卡；草稿落 rework-stage，待人工采纳。返回本轮合并结果与两路脚本运行状态。
+    """
+    write_rework_list(batch_dir, pending)
+    run_cards = run_script("rework_cards.py", batch_dir, [batch_dir])
+    cards_doc = read_json(os.path.join(batch_dir, "rework-result.json"), {})
+    run_draft = run_script("rework_draft.py", batch_dir, [batch_dir])
+    draft_doc = read_json(os.path.join(batch_dir, "rework-result.json"), {})
+    merged = merge_rework_results(cards_doc, draft_doc, os.path.basename(batch_dir))
+    with open(os.path.join(batch_dir, "rework-result.json"), "w", encoding="utf-8") as f:
+        json.dump(merged, f, ensure_ascii=False, indent=1)
+    cloud = [r for r in merged.get("results", []) if r.get("cloud_needed")]
+    cloud_doc = {"schema_version": "1.0", "batch": os.path.basename(batch_dir),
+                 "count": len(cloud), "results": cloud}
+    with open(os.path.join(batch_dir, "rework-cloud-list.json"), "w", encoding="utf-8") as f:
+        json.dump(cloud_doc, f, ensure_ascii=False, indent=1)
+    return {"ok": run_cards["ok"] and run_draft["ok"],
+            "summary": merged.get("summary"), "results": merged.get("results", []),
+            "cloud": len(cloud), "run": {"cards": run_cards, "draft": run_draft}}
+
+
+def refresh_rework_ledger(batch_dir):
+    """调台账脚本聚合五态 / 停滞 / 超限判定（只读判定，不改成卡）。
+    退出码 1/2 是判定结果（超限 / 未收敛），不计为脚本错误；返回台账摘要。
+    """
+    run = run_script("rework_rounds.py", batch_dir, [batch_dir,
+                     "--round-limit", str(REWORK_ROUND_LIMIT),
+                     "--max-stagnant", str(REWORK_MAX_STAGNANT)])
+    doc = read_json(os.path.join(batch_dir, ROUNDS_FILE), {})
+    summary = doc.get("summary", {}) or {}
+    return {"run": run, "summary": summary, "cards": doc.get("cards", {}) or {},
+            "converged": bool(doc.get("converged", False))}
+
+
+def assemble_pending(state, batch_meta, files):
+    """按台账未收敛卡文件名，从人工判定态与批次元数据组装返工清单。"""
+    out = []
+    state_cards = state.get("cards", {}) if isinstance(state, dict) else {}
+    for f in files:
+        st = state_cards.get(f, {}) if isinstance(state_cards.get(f), dict) else {}
+        meta = batch_meta.get(f, {})
+        out.append({"file": f, "video": meta.get("video", ""), "frame": meta.get("frame", ""),
+                    "dimension": meta.get("dimension", ""), "reason": st.get("reason", ""),
+                    "note": st.get("review_note", st.get("note", ""))})
+    return out
 
 
 def group_checks(gate):
@@ -596,6 +834,46 @@ def load_batch(batch_dir):
     rework = read_json(os.path.join(batch_dir, "rework-result.json"), {})
     rework_by_file = {r.get("file"): r for r in rework.get("results", [])}
 
+    # 六点验收台账（只读回显）：缺失 / 损坏给空结构，兼容旧批次
+    acceptance_doc = read_json(os.path.join(batch_dir, ACCEPTANCE_FILE), {})
+    acceptance_cards = acceptance_doc.get("cards", {}) or {}
+    acceptance_counts = {"PASS": 0, "WARN": 0, "FAIL": 0, "未核验": 0}
+    acceptance_map = {}
+    for fn, entry in acceptance_cards.items():
+        overall = entry.get("overall", "")
+        if overall in acceptance_counts:
+            acceptance_counts[overall] += 1
+        tags, pending_tags = [], []
+        for pt, it in (entry.get("items", {}) or {}).items():
+            st = (it or {}).get("status", "")
+            if st == "PASS":
+                continue
+            if pt in STRICT_TAG_POINTS and st == "WARN":
+                continue
+            tag = POINT_TAG.get(pt)
+            if not tag:
+                continue
+            if tag not in tags:
+                tags.append(tag)
+            if st == "未核验" and tag not in pending_tags:
+                pending_tags.append(tag)
+        acceptance_map[fn] = {"overall": overall, "role": entry.get("role", ""),
+                              "tags": tags, "pending_tags": pending_tags}
+    acceptance = {"round": acceptance_doc.get("round"), "counts": acceptance_counts,
+                  "cards": acceptance_map}
+
+    # 多轮返工台账（只读回显）：五态计数 + 每卡状态 / 轮次
+    rounds_doc = read_json(os.path.join(batch_dir, ROUNDS_FILE), {})
+    rounds_summary = rounds_doc.get("summary", {}) or {}
+    rounds_cards = rounds_doc.get("cards", {}) or {}
+    rounds_map = {fn: {"status": e.get("status", ""), "last_round": e.get("last_round", 0),
+                       "stagnant_rounds": e.get("stagnant_rounds", 0)}
+                  for fn, e in rounds_cards.items()}
+    rounds_counts = {k: len(v) for k, v in rounds_summary.items()}
+    rework_rounds = {"converged": bool(rounds_doc.get("converged", False)),
+                     "round_limit": rounds_doc.get("round_limit"),
+                     "counts": rounds_counts, "cards": rounds_map}
+
     # 把人工判定状态并入卡片
     state_cards = state.get("cards", {})
     for c in cards:
@@ -613,6 +891,15 @@ def load_batch(batch_dir):
         c["rework_reason"] = rw.get("reason", "")
         c["draft"] = rw.get("draft", "")
         c["cloud_needed"] = bool(rw.get("cloud_needed", False))
+        # 台账回显：六点验收整体结论 + 返工台账状态（只读，不参与判定写回）
+        am = acceptance_map.get(c["file"], {})
+        c["acceptance_overall"] = am.get("overall", "")
+        c["tags"] = am.get("tags", [])
+        c["pending_tags"] = am.get("pending_tags", [])
+        c["rework_status"] = rounds_map.get(c["file"], {}).get("status", "")
+        c["rework_last_round"] = rounds_map.get(c["file"], {}).get("last_round", 0)
+        # 本地已达上限：停滞 / 超轮次卡标记，建议人工送云端擦除补全（不自动调云）
+        c["local_limit"] = c["rework_status"] in LOCAL_LIMIT_STATUS
         # 半自动云端清理图：会话内处理后落 rework-stage/<卡名>/cloud.png，存在才带出对照路径
         out = os.path.splitext(c["file"])[0]
         cloud_rel = f"{STAGE_DIR}/{out}/cloud.png"
@@ -653,6 +940,9 @@ def load_batch(batch_dir):
             "cards": cards,
             "gate_mark": gate_mark,
             "backup_round": max_backup_round(batch_dir),
+            "acceptance": acceptance,
+            "rework_rounds": rework_rounds,
+            "cloud_limit": [c["file"] for c in cards if c.get("local_limit")],
         },
         {
             "id": "4", "title": "节点四 · 生成报告",
@@ -919,55 +1209,81 @@ def api_run():
             entry["adopted"] = True
             entry["adopted_kind"] = kind
             save_state(batch_dir, state)
+            # 阶段 C：换帧联动回写 issue-batch（证据帧 / 时间码 / 主体框重落 / 部位留人工位）
+            linkback = apply_rework_linkback(batch_dir, f, rw, kind, draft)
             return jsonify({"ok": True, "adopted": f,
                             "backup": os.path.join("rework-backup", f"round-{rnd}", f),
+                            "linkback": linkback,
                             "gate": run_gate(batch_dir, "3")})
 
         if action != "rework":
             return jsonify({"ok": False, "pending": True,
                             "message": "节点三目前仅接通返工（rework）与采用（adopt）动作。"}), 501
 
-        pending = payload.get("cards") or []
-        if not pending:
-            state = load_state(batch_dir)
-            batch_meta = {c.get("file"): c for c in load_batch(batch_dir).get("cards", [])}
-            for f, c in state.get("cards", {}).items():
-                if isinstance(c, dict) and c.get("verdict") == "pending":
-                    meta = batch_meta.get(f, {})
-                    pending.append({"file": f, "video": meta.get("video", ""), "frame": meta.get("frame", ""),
-                                    "dimension": meta.get("dimension", ""),
-                                    "reason": c.get("reason", ""),
-                                    "note": c.get("review_note", c.get("note", ""))})
+        state = load_state(batch_dir)
+        batch_meta = {c.get("file"): c for c in load_batch(batch_dir).get("cards", [])}
+        # 定向勾选返工（前端显式传 cards）：人工指定单轮处理，不进入自动循环；
+        # 整批返工（不传 cards）：取所有 pending 不合格卡，自动多轮循环到收敛 / 转人工 / 达上限。
+        targeted = bool(payload.get("cards"))
+        if targeted:
+            pending = payload.get("cards")
+        else:
+            pending = assemble_pending(state, batch_meta, [
+                f for f, c in state.get("cards", {}).items()
+                if isinstance(c, dict) and c.get("verdict") == "pending"])
         if not pending:
             return jsonify({"ok": True, "skipped": True, "message": "无不合格卡需要返工。"})
 
-        rework_list = {"rework": [{
-            "file": c.get("file", ""), "video": c.get("video", ""),
-            "frame": c.get("frame", ""), "dimension": c.get("dimension", ""),
-            "reason": c.get("reason", ""), "note": c.get("note", ""),
-        } for c in pending]}
-        with open(os.path.join(batch_dir, "rework-list.json"), "w", encoding="utf-8") as f:
-            json.dump(rework_list, f, ensure_ascii=False, indent=1)
+        def ledger_counts(summary):
+            return {k: len(v) for k, v in (summary or {}).items()}
 
-        # 整批返工：先帧池内重选更优帧（rework_cards，仅分析不覆盖成卡），
-        # 再有主体框的卡本地重绘草稿（rework_draft）；两路结果按卡合并回写。
-        run_cards = run_script("rework_cards.py", batch_dir, [batch_dir])
-        cards_doc = read_json(os.path.join(batch_dir, "rework-result.json"), {})
-        run_draft = run_script("rework_draft.py", batch_dir, [batch_dir])
-        draft_doc = read_json(os.path.join(batch_dir, "rework-result.json"), {})
-        merged = merge_rework_results(cards_doc, draft_doc, os.path.basename(batch_dir))
-        with open(os.path.join(batch_dir, "rework-result.json"), "w", encoding="utf-8") as f:
-            json.dump(merged, f, ensure_ascii=False, indent=1)
-        # 分流落盘：需近景帧 / 云端清理的受阻卡单独成清单，供半自动清理取用与页面分组
-        cloud = [r for r in merged.get("results", []) if r.get("cloud_needed")]
-        cloud_doc = {"schema_version": "1.0", "batch": os.path.basename(batch_dir),
-                     "count": len(cloud), "results": cloud}
-        with open(os.path.join(batch_dir, "rework-cloud-list.json"), "w", encoding="utf-8") as f:
-            json.dump(cloud_doc, f, ensure_ascii=False, indent=1)
-        return jsonify({"ok": run_cards["ok"] and run_draft["ok"],
-                        "run": {"cards": run_cards, "draft": run_draft},
-                        "summary": merged.get("summary"),
-                        "cloud": len(cloud), "results": merged.get("results"),
+        if targeted:
+            # 定向返工：单轮，刷一次台账供回显，不自动追轮
+            one = run_one_rework_round(batch_dir, pending)
+            ledger = refresh_rework_ledger(batch_dir)
+            return jsonify({"ok": one["ok"], "run": one["run"],
+                            "summary": one["summary"], "cloud": one["cloud"],
+                            "results": one["results"], "rounds_run": 1,
+                            "stop_reason": "single", "ledger": ledger_counts(ledger["summary"]),
+                            "gate": run_gate(batch_dir, "3")})
+
+        # 整批自动多轮循环：每轮本地返工 → 台账判定；收敛即停；停滞 / 超限 / 受阻转人工不追轮；
+        # 仅 open 才进下一轮；达轮次上限停止。云端仍人工触发，本循环不自动送图。
+        trace = []
+        last = None
+        cur_pending = pending
+        stop_reason = "converged"
+        ledger = {"summary": {}}
+        for rnd in range(1, REWORK_ROUND_LIMIT + 1):
+            one = run_one_rework_round(batch_dir, cur_pending)
+            last = one
+            ledger = refresh_rework_ledger(batch_dir)
+            sm = ledger["summary"]
+            trace.append({"round": rnd, "summary": one["summary"], "ledger": ledger_counts(sm)})
+            unconverged = sum(len(sm.get(k, [])) for k in ("open", "blocked", "stagnant", "exhausted"))
+            if unconverged == 0:
+                stop_reason = "converged"
+                break
+            stop = [k for k in REWORK_STOP_STATUS if sm.get(k)]
+            if stop:
+                stop_reason = "manual:" + ",".join(stop)
+                break
+            if rnd == REWORK_ROUND_LIMIT:
+                stop_reason = "round_limit"
+                break
+            # 仅待处理卡进下一轮；受阻 / 停滞 / 超限已在上一分支截停
+            cur_pending = assemble_pending(state, batch_meta, sm.get("open", []))
+            if not cur_pending:
+                stop_reason = "converged"
+                break
+
+        return jsonify({"ok": bool(last and last["ok"]), "run": last["run"] if last else {},
+                        "summary": last["summary"] if last else {},
+                        "cloud": last["cloud"] if last else 0,
+                        "results": last["results"] if last else [],
+                        "rounds_run": len(trace), "rounds_trace": trace,
+                        "stop_reason": stop_reason,
+                        "ledger": ledger_counts(ledger["summary"]),
                         "gate": run_gate(batch_dir, "3")})
 
     # 节点四：复用 build_report.py（相对路径约定，cwd 切到批次目录）

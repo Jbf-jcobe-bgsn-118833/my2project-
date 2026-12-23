@@ -1,0 +1,38 @@
+# --- Python 缓存 / 字节码 ---
+__pycache__/
+*.py[cod]
+*.pyo
+
+# --- 系统与编辑器 ---
+.DS_Store
+*.tmp
+*.bak
+*.swp
+.idea/
+.vscode/
+
+# --- 案例素材与历史备份（隐私隔离，不入库）---
+# 历史成卡示例图、抽帧、报告等案例素材不纳入本仓库；
+# 本地基线备份包与哈希清单仅作回退，不随仓库分发。
+examples/
+skill-backups/
+*.tar.gz
+*.zip
+
+# 历史报告成品（含真实批次图文，隐私隔离，仅本地存档）
+report/samples/
+report/archive/
+
+# 本地接续备忘（含本批素材路径 / 批次代号，本地留痕，不入库）
+SESSION-NOTES.md
+
+# 凭证与运行产物（不入库）
+.env
+*.env
+frames/
+标注截图/
+截图包/
+rework-stage/
+rework-backup/
+analyze-backup-*/
+reset-backup-*/

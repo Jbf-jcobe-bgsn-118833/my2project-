@@ -226,7 +226,9 @@ def main():
             sc, box, note, source, qualified = score_frame(res)
             scored.append({"sec": sec, "frame": os.path.basename(path), "path": path,
                             "kind": kind, "score": sc, "qualified": qualified,
-                            "source": source, "note": note})
+                            "source": source, "note": note,
+                            "sharp": round(res.get("sharpness", 0), 1) if res else None,
+                            "height_ratio": round((box.get("height_ratio") or 0), 3) if box else None})
         # 时间相近作为次优排序：同分时按 |秒数差| 靠前；概览帧秒数缺失不参与相近排序
         def closeness(x):
             if x["sec"] is None or cur_sec is None:
@@ -253,6 +255,9 @@ def main():
 
         entry["scores"] = scored[:5]
         entry["current_score"] = cur_scored["score"] if cur_scored else None
+        entry["current_metrics"] = ({"sharp": cur_scored["sharp"], "height_ratio": cur_scored["height_ratio"]}
+                                    if cur_scored else None)
+        entry["recommended_metrics"] = {"sharp": best["sharp"], "height_ratio": best["height_ratio"]}
 
         if args.apply and entry["action"] in ("resampled", "kept"):
             stage_card = os.path.join(stage_dir, os.path.splitext(card)[0])

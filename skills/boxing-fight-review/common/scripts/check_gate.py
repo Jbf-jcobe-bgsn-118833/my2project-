@@ -17,7 +17,7 @@
     *.docx              复盘报告
     截图包/ 或 *.zip   交付截图包
 
-退出码: 存在 FAIL 为 1；仅 PASS / WARN / SKIP 为 0。
+退出码: FAIL 为 1；无 FAIL 但有未核验为 2（补 L2 复核前不放行）；仅 PASS / WARN / SKIP 为 0。
 自检: python3 -m py_compile check_gate.py
 """
 import argparse
@@ -27,17 +27,23 @@ import re
 import sys
 from collections import defaultdict
 
-# ===== 配置区: 口径阈值与字段, 后续迭代在此调整 =====
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config_loader  # noqa: E402
+
+# ===== 配置区: 口径阈值与字段; 数值阈值可被 common/config/skill-config.json 的 gate 段覆盖 =====
+_CONFIG = config_loader.load_config()
+_GATE_CFG = config_loader.section(_CONFIG, "gate")
+
 CONFIG = {
     "json_name": "issue-batch.json",
     "frames_dir": "frames/detail",
     "card_dir": "标注截图",
     "min_width_px": 1600,          # 底图宽 ≥1600px
     "min_jpg_bytes": 500 * 1024,   # JPG 单卡 ≥500KB
-    "max_cards_per_video": 20,     # 每段成卡（结论+占位）上限；素材优秀可 ≤20，11~20 记 WARN 并留痕说明
-    "cards_warn_from": 11,         # 成卡超过此数进入 WARN 区间（11~20 放宽，需留痕理由）
+    "max_cards_per_video": 30,     # 每段成卡（结论+占位）上限；素材优秀可 ≤30，16~30 记 WARN 并留痕说明
+    "cards_warn_from": 16,         # 成卡超过此数进入 WARN 区间（16~30 放宽，需留痕理由）
     "min_native_height_px": 200,   # 原生帧主角高度初筛线（阈值随素材校准）；低于记受限 WARN
-    "min_frames_per_video": 5,     # 每段精读底图 ≥5 张（一图一卡）
+    "min_frames_per_video": 10,    # 每段精读底图 ≥10 张（一图一卡）
     "card_ext": {".png", ".jpg", ".jpeg"},
     # 节点二每条必填字段（对齐 issue-schema.md 第一节字段表）
     "issue_required": [
@@ -60,12 +66,17 @@ CONFIG = {
     "part_terms": ["前手", "后手", "拳套", "下巴", "脸", "脸颊", "肘", "膝", "腿", "小腿",
                    "脚", "重心", "头", "躯干", "肋", "腰", "髋", "肩", "胸", "腰侧", "肋侧", "腹"],
     "min_subject_height_ratio": 0.50,   # 主角高度占比：竖屏目标 ≥50%；横屏完整优先、占比尽量提高（受限素材转 WARN）
+    "expand_min": 0.20,                  # 横向(左右,按框宽)外扩区间下限，与 annotate_cards.EXPAND_H_MIN 同源
+    "expand_max": 0.50,                  # 横向(左右,按框宽)外扩区间上限，与 annotate_cards.EXPAND_H_MAX 同源
+    "expand_v_min": 0.20,                # 纵向(上下各边,按框高)外扩区间下限
+    "expand_v_max": 0.30,               # 纵向(上下各边,按框高)外扩区间上限
     "label_margin_px": 14,              # 标签与主体安全边距 12–16px，取中值
     "subject_edge_margin_px": 8,        # 主体框距画面四周边界最小余量，小于则判被裁切
     "placeholder_marker": "待复核",      # 示意占位卡命名 / 文案标记
     "native_restricted_width": 1280,     # 素材原生宽 ≤此值视为分辨率受限，规格缺口归 WARN 不判 FAIL
-    "min_segment_words": 400,           # 每段分段复盘正文字数下限（对应每段 ≥3 页 A4 折算；去图题 / 标签后近似统计）
-    "min_cards_total": 5,               # 每段成卡合计（结论卡 + 占位卡）下限；区别于精读底图张数 min_frames_per_video
+    "min_segment_words": 800,           # 每段分段复盘正文字数下限（对应每段 ≥5 页 A4 折算；去图题 / 标签后近似统计）
+    "max_segment_words": 2000,           # 每段分段复盘正文字数上限（超出记 WARN 留痕，不硬阻断；可被 JSON 覆盖）
+    "min_cards_total": 10,              # 每段成卡合计（结论卡 + 占位卡）下限；区别于精读底图张数 min_frames_per_video
     "min_training_rows": 5,              # 训练建议表建议项数据行下限（固定 4 列头，行数按建议项）
     # 空目标词：不可观察 / 不可核对，出现在达标项 / 纠正 / 练习 / 孩子话即判不通过
     "empty_goal_terms": ["提高意识", "增强感觉", "提高感觉", "加强意识", "增强意识",
@@ -81,12 +92,36 @@ CONFIG = {
     "border_strip_px": 3,            # 边缘白边粗检：四边条带宽度 px
     "border_white_frac": 0.30,       # 任一边条带近白(三通道>245)占比 ≥ 此值 → 疑白边/接缝 WARN
     "detect_report": "detect-report.json",  # 精读帧识别报告（清晰度 / 绳色 / 占比）
+    "acceptance_file": "card-acceptance.json",  # 六点验收台账（L1 回填 + L2 留痕位；未核验≠通过）
     # 占位卡（待复核示意）不豁免取景 / 完整入镜 / 避让等图片质量项：有框必经校验，无框转 L2 人工复核
     "placeholder_quality_exempt": False,
     # 残留复核要点（不引入检测模型，仅作 L2 逐张视觉复核留痕项）
     "residue_review_points": ["前景其他队员", "正面边绳", "观众 / 评委席", "锥桶 / 杂物 / 货架",
                               "远景沙袋默认保留作环境"],
+    # 主体局部清晰度：双方主体框内拉普拉斯方差下限（初值与整图初筛线一致，待本批实测校准）
+    "subject_sharpness_min": 60,
+    # ort 旁证人员（bystanders）≥ 此数记 WARN，提示 L2 复核是否有需移除的场边人员
+    "bystander_warn": 3,
+    # 标签落位白名单：底部留白带 / 右下 / 左下；标签落入两人夹空记 WARN 转 L2 复核
+    "label_gap_warn": True,
+    # 标签—主体交集量化断言：矩形交集面积 >0 记压主体 FAIL；置 False 退回纯几何相交判定
+    "label_intersection_check": True,
 }
+
+# 数值阈值由 skill-config.json 的 gate 段覆盖；枚举集合 / 词表 / 正则 / 文案常量保留在脚本内。
+_GATE_KEYS = (
+    "min_width_px", "min_jpg_bytes", "max_cards_per_video", "cards_warn_from",
+    "min_native_height_px", "min_frames_per_video", "min_subject_height_ratio",
+    "expand_min", "expand_max", "expand_v_min", "expand_v_max", "label_margin_px", "subject_edge_margin_px",
+    "native_restricted_width", "min_segment_words", "max_segment_words",
+    "min_cards_total", "min_training_rows", "max_alternatives", "low_sharpness",
+    "border_strip_px", "border_white_frac", "subject_sharpness_min",
+    "bystander_warn",
+    "label_gap_warn", "label_intersection_check",
+)
+for _k in _GATE_KEYS:
+    if _k in _GATE_CFG:
+        CONFIG[_k] = _GATE_CFG[_k]
 
 # 可选依赖: 缺失时对应项降级为 WARN（转人工 L2），不崩。
 try:
@@ -100,6 +135,12 @@ try:
     _DOCX_OK = True
 except Exception:
     _DOCX_OK = False
+
+
+# 四态 + 容错态：已核验 PASS / 未通过 FAIL / 未核验 PENDING（该检查未跑，≠通过）/ 存疑 WARN；
+# SKIP 为依赖或数据缺失转人工（区别于“未跑”的未核验）。
+STATUS_PASS, STATUS_WARN, STATUS_FAIL, STATUS_PENDING, STATUS_SKIP = \
+    "PASS", "WARN", "FAIL", "未核验", "SKIP"
 
 
 def _check(stage, cid, label, status, detail="", files=None):
@@ -116,6 +157,22 @@ def load_json(path):
             return json.load(f), ""
     except json.JSONDecodeError as e:
         return None, f"JSON 解析失败: {e}"
+
+
+def acceptance_pending_cards(batch_dir):
+    """读六点验收台账，返回 (未核验卡清单, reason)。台账缺失/解析失败返回 (None, reason)，不崩。"""
+    path = os.path.join(batch_dir, CONFIG["acceptance_file"])
+    if not os.path.exists(path):
+        return None, "未找到六点验收台账，未核验态转人工核对"
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except json.JSONDecodeError as e:
+        return None, f"台账 JSON 解析失败: {e}"
+    cards = doc.get("cards", {}) if isinstance(doc, dict) else {}
+    pending = [fn for fn, e in cards.items()
+               if isinstance(e, dict) and e.get("overall") == STATUS_PENDING]
+    return sorted(pending), ""
 
 
 def collect_files(root, ext_set):
@@ -191,6 +248,60 @@ def box_margin(a, b):
     return (dx * dx + dy * dy) ** 0.5
 
 
+def intersection_area(a, b):
+    """两矩形交集面积（像素）；不相交返回 0。几何矩形层级，非人体蒙版逐像素交集。"""
+    x1 = max(a[0], b[0])
+    y1 = max(a[1], b[1])
+    x2 = min(a[2], b[2])
+    y2 = min(a[3], b[3])
+    if x2 <= x1 or y2 <= y1:
+        return 0
+    return int((x2 - x1) * (y2 - y1))
+
+
+
+def roi_sharpness(im, box):
+    """主体框内局部清晰度（拉普拉斯方差，numpy 实现，不新增硬依赖）。
+
+    im: PIL Image；box: [x1,y1,x2,y2]。框无效 / 读图失败返回 None。
+    供六点台账项 2 / 6 主体局部清晰度判定复用；与整图拉普拉斯互补，避免背景空场拉高整图分值。
+    """
+    if im is None or not valid_box(box):
+        return None
+    try:
+        import numpy as np
+        arr = np.asarray(im.convert("RGB")).astype("float64")
+        x1, y1, x2, y2 = [int(round(v)) for v in box]
+        H, W = arr.shape[:2]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(W, x2), min(H, y2)
+        if x2 - x1 < 4 or y2 - y1 < 4:
+            return None
+        roi = arr[y1:y2, x1:x2]
+        gray = roi.mean(axis=2)
+        lap = (-4.0 * gray[1:-1, 1:-1]
+               + gray[:-2, 1:-1] + gray[2:, 1:-1]
+               + gray[1:-1, :-2] + gray[1:-1, 2:])
+        return float(lap.var())
+    except Exception:
+        return None
+
+
+def label_in_gap(lb, sb, ob):
+    """标签是否落在两人夹空：标签水平中点在两主体框之间，且与两框均不重叠。
+
+    仅作几何近似（夹空风险提示）；最终落位由 L2 视觉复核。两主体框缺一则不判。
+    """
+    if not (valid_box(lb) and valid_box(sb) and valid_box(ob)):
+        return False
+    lcx = (lb[0] + lb[2]) / 2
+    c1, c2 = (sb[0] + sb[2]) / 2, (ob[0] + ob[2]) / 2
+    lo, hi = min(c1, c2), max(c1, c2)
+    if not (lo < lcx < hi):
+        return False
+    return not boxes_overlap(lb, sb) and not boxes_overlap(lb, ob)
+
+
 def check_stage_one(data, batch_dir, checks):
     """节点一: 素材元数据与前置评估字段。"""
     if data is None:
@@ -201,12 +312,16 @@ def check_stage_one(data, batch_dir, checks):
 
     videos = meta.get("videos", [])
     bad_flag = []
+    scene_missing = []
     if videos:
         for v in videos:
             miss = [k for k in ("id", "duration", "resolution", "fps") if not v.get(k)]
             if miss:
                 checks.append(_check("1", "1-1", f"素材 {v.get('id', '?')} 元数据", "FAIL",
                                      f"缺字段: {', '.join(miss)}"))
+            # 新增可选标注：场景类型 / 是否头盔；未登记记 WARN（不 FAIL，兼容旧批次）
+            if not v.get("scene") or v.get("helmet") is None:
+                scene_missing.append(v.get("id", "?"))
             flags = v.get("flags") or v.get("status") or []
             if isinstance(flags, str):
                 flags = [flags]
@@ -216,6 +331,10 @@ def check_stage_one(data, batch_dir, checks):
         if bad_flag:
             checks.append(_check("1", "1-1", "素材状态标注取值", "WARN",
                                  "未识别状态: " + ", ".join(bad_flag) + "，L2 核对标注口径"))
+        if scene_missing:
+            checks.append(_check("1", "1-1", "素材场景 / 头盔标注", "WARN",
+                                 "未标注 scene / helmet: " + ", ".join(scene_missing) +
+                                 "；节点一补登记（训练 / 实战 / 比赛、是否头盔），旧批次兼容"))
         if not any(c["stage"] == "1" and c["status"] == "FAIL" for c in checks):
             checks.append(_check("1", "1-1", "各段时长 / 分辨率 / 帧率", "PASS", f"{len(videos)} 段元数据齐全"))
     else:
@@ -277,7 +396,7 @@ def check_stage_two(data, batch_dir, checks):
                 frame_video[m.group(1)] += 1
         under_frames = {v: n for v, n in frame_video.items() if n < CONFIG["min_frames_per_video"]}
         if under_frames:
-            checks.append(_check("2", "2-5", "每段精读底图 ≥5", "WARN",
+            checks.append(_check("2", "2-5", "每段精读底图 ≥10", "WARN",
                                  "; ".join(f"视频{v} 底图 {n} 张" for v, n in under_frames.items()) +
                                  "；先补抽帧，不用同帧重复出卡"))
 
@@ -356,11 +475,42 @@ def check_stage_two(data, batch_dir, checks):
         else:
             checks.append(_check("2", "2-7", "精读帧清晰度初筛", "PASS", "精读帧清晰度达标"))
 
+        # ort 场边人员旁证（可选；旧报告无 ort 段则跳过）。ort 只给位置 / 数量旁证，
+        # 是否为需移除人员、是否遮挡对战双方，仍由 L2 看图判定，旁证不自动放行。
+        ort_byst, ort_present = [], False
+        for f in detect_doc.get("frames", []):
+            o = f.get("ort")
+            if not isinstance(o, dict):
+                continue
+            ort_present = True
+            nb = len(o.get("bystanders") or [])
+            if nb >= CONFIG["bystander_warn"]:
+                ort_byst.append(f"{f.get('file', '?')} 旁证人员 {nb}")
+        if ort_present:
+            if ort_byst:
+                checks.append(_check("2", "2-8", "场边人员旁证（ort）", "WARN",
+                                     "; ".join(ort_byst[:8]) +
+                                     "；ort 仅给位置 / 数量旁证，是否移除由 L2 看图判定，旁证不自动放行"))
+            else:
+                checks.append(_check("2", "2-8", "场边人员旁证（ort）", "PASS",
+                                     "ort 检出旁证人员在阈值内"))
+
 
 def check_stage_three(data, batch_dir, checks):
     """节点三: 成卡尺寸 / 大小 / 命名 / 计数，卡片与条目对应。"""
     card_root = os.path.join(batch_dir, CONFIG["card_dir"])
     card_names, card_rels = collect_files(card_root, CONFIG["card_ext"])
+
+    # 六点台账未核验聚合：overall=未核验 的卡补 L2 复核前不放行（未核验≠通过）；台账缺失转 SKIP 人工
+    pending, p_reason = acceptance_pending_cards(batch_dir)
+    if pending is None:
+        checks.append(_check("3", "3-11", "六点台账未核验项", STATUS_SKIP, p_reason))
+    elif pending:
+        checks.append(_check("3", "3-11", "六点台账未核验项", STATUS_PENDING,
+                             f"{len(pending)} 张未核验，补 L2 复核前不放行: " + "; ".join(pending),
+                             files=pending))
+    else:
+        checks.append(_check("3", "3-11", "六点台账未核验项", STATUS_PASS, "台账无未核验项"))
 
     if not card_names:
         checks.append(_check("3", "3-4", "成卡目录", "WARN",
@@ -415,9 +565,7 @@ def check_stage_three(data, batch_dir, checks):
                         bad_border_files.append(fn)
             except Exception as e:
                 checks.append(_check("3", "3-4", f"读图 {fn}", "WARN", f"{e}"))
-        else:
-            bad_size.append("PIL 不可用，宽度未自动校验")
-            break
+        # PIL 不可用：跳过本图读图项，不中断卡片归集；宽度 / 白边由后续 SKIP 项统一提示
 
     checks.append(_check("3", "3-7", "成卡命名规范",
                          "FAIL" if bad_name else "PASS",
@@ -456,7 +604,7 @@ def check_stage_three(data, batch_dir, checks):
     if ph_video:
         checks.append(_check("3", "3-2", "示意占位卡（不计合格）", "PASS",
                              "；".join(f"视频{v} {n} 张待复核" for v, n in sorted(ph_video.items()))))
-    # 每段成卡合计（结论 + 占位）：下限 5；常规 5~10；素材优秀可 ≤20，11~20 记 WARN 并留痕说明
+    # 每段成卡合计（结论 + 占位）：下限 10；常规 10~15；素材优秀可 ≤30，16~30 记 WARN 并留痕说明
     total_video = defaultdict(int)
     for v, n in concl_video.items():
         total_video[v] += n
@@ -464,18 +612,18 @@ def check_stage_three(data, batch_dir, checks):
         total_video[v] += n
     under_total = {v: n for v, n in total_video.items() if n < CONFIG["min_cards_total"]}
     if total_video and under_total:
-        checks.append(_check("3", "3-2", "每段成卡合计 ≥5（结论+占位）", "WARN",
+        checks.append(_check("3", "3-2", "每段成卡合计 ≥10（结论+占位）", "WARN",
                              "; ".join(f"视频{v} 合计 {n} 张" for v, n in under_total.items()) +
                              "；受限段用占位帧补足图数下限，不硬凑结论"))
     warn_total = {v: n for v, n in total_video.items()
                   if CONFIG["cards_warn_from"] <= n <= CONFIG["max_cards_per_video"]}
     over_total = {v: n for v, n in total_video.items() if n > CONFIG["max_cards_per_video"]}
     if warn_total:
-        checks.append(_check("3", "3-2", "每段成卡 11~20（放宽区间）", "WARN",
+        checks.append(_check("3", "3-2", "每段成卡 16~30（放宽区间）", "WARN",
                              "; ".join(f"视频{v} 合计 {n} 张" for v, n in warn_total.items()) +
-                             "；超出常规 5~10，须在留痕说明放宽理由（结论帧质量 / 充分证据）"))
+                             "；超出常规区间，须在留痕说明放宽理由（结论帧质量 / 充分证据）"))
     if over_total:
-        checks.append(_check("3", "3-2", "每段成卡合计 ≤20（结论+占位）", "WARN",
+        checks.append(_check("3", "3-2", "每段成卡合计 ≤30（结论+占位）", "WARN",
                              "; ".join(f"视频{v} 合计 {n} 张，超上限 {CONFIG['max_cards_per_video']}"
                                        for v, n in over_total.items()) +
                              "；同帧重复出卡或拆条过细，合并到相邻要点"))
@@ -514,6 +662,7 @@ def check_stage_three(data, batch_dir, checks):
                     "lines": card.get("lines"), "kind": card.get("kind"),
                     "has_red": card.get("has_red"), "has_arrow": card.get("has_arrow"),
                     "visible": None, "standard": None, "native_h": card.get("native_height"),
+                    "expand": card.get("expand"), "expand_h": card.get("expand_h"), "expand_v": card.get("expand_v"), "crop_box": card.get("crop_box"),
                 })
         for ph in data.get("placeholders", []):
             cf = ph.get("file")
@@ -525,13 +674,16 @@ def check_stage_three(data, batch_dir, checks):
                     "lines": None, "kind": "占位卡", "has_red": None, "has_arrow": None,
                     "visible": ph.get("visible_detail"), "standard": ph.get("standard"),
                     "native_h": ph.get("native_height"),
+                    "expand": ph.get("expand"), "expand_h": ph.get("expand_h"), "expand_v": ph.get("expand_v"), "crop_box": ph.get("crop_box"),
                 })
 
         missing_card, overlap, margin_low, out_bound, ratio_low, clipped, no_box = [], [], [], [], [], [], []
+        overlap_px = {}  # iid -> 标签与主体框交集最大像素数（几何矩形层级）
         conclusion_no_box = []
+        expand_out, expand_na, label_gap = [], [], []
         # 几何告警 → 成卡文件名平行收集（卡级联动返工用；条目-成卡对应 missing_card 为条目级，不绑定）
         geo_files = {k: [] for k in
-                     ("ratio", "clipped", "out_bound", "overlap", "margin", "no_box", "conclusion_no_box")}
+                     ("ratio", "clipped", "out_bound", "overlap", "margin", "no_box", "conclusion_no_box", "expand", "gap")}
         bad_lines, bad_red, bad_arrow, native_low, dup_text = [], [], [], [], []
         for c in cards:
             iid = c["id"]
@@ -555,6 +707,29 @@ def check_stage_three(data, batch_dir, checks):
             nh = c["native_h"]
             if isinstance(nh, (int, float)) and nh < CONFIG["min_native_height_px"]:
                 native_low.append(f"{iid} 原生高 {nh}px")
+            # 取景外扩区间校验：新批次分横/纵方向判定；旧批次仅有单 expand 时按宽区间兼容判定，不区分方向、不阻断。
+            def _as_num(x):
+                try:
+                    return float(x) if x is not None else None
+                except (TypeError, ValueError):
+                    return None
+            h_val = _as_num(c.get("expand_h"))
+            v_val = _as_num(c.get("expand_v"))
+            leg_val = _as_num(c.get("expand"))
+            if h_val is not None or v_val is not None:
+                if h_val is not None and (h_val < CONFIG["expand_min"] or h_val > CONFIG["expand_max"]):
+                    expand_out.append(f"{iid} 横向外扩 {h_val:.0%}（区间 {CONFIG['expand_min']:.0%}~{CONFIG['expand_max']:.0%}）")
+                    geo_files["expand"].append(cf)
+                if v_val is not None and (v_val < CONFIG["expand_v_min"] or v_val > CONFIG["expand_v_max"]):
+                    expand_out.append(f"{iid} 纵向外扩 {v_val:.0%}（区间 {CONFIG['expand_v_min']:.0%}~{CONFIG['expand_v_max']:.0%}）")
+                    geo_files["expand"].append(cf)
+                if h_val is None or v_val is None:
+                    expand_na.append(iid + "（缺横/纵外扩字段，转 L2 复核）")
+            elif leg_val is None:
+                expand_na.append(iid)
+            elif leg_val < CONFIG["expand_min"] or leg_val > CONFIG["expand_max"]:
+                expand_out.append(f"{iid} 外扩 {leg_val:.0%}（旧口径宽区间 {CONFIG['expand_min']:.0%}~{CONFIG['expand_max']:.0%}）")
+                geo_files["expand"].append(cf)
             sb, ob, lb = c["sb"], c["ob"], c["lb"]
             sb_ok, ob_ok = valid_box(sb), valid_box(ob)
             subjects = [b for b in (sb, ob) if valid_box(b)]
@@ -588,13 +763,21 @@ def check_stage_three(data, batch_dir, checks):
                     out_bound.append(iid)
                     geo_files["out_bound"].append(cf)
                 for b in subjects:
-                    if boxes_overlap(lb, b):
+                    if CONFIG.get("label_intersection_check", True):
+                        px = intersection_area(lb, b)
+                    else:
+                        px = 1 if boxes_overlap(lb, b) else 0
+                    if px > 0:
                         overlap.append(iid)
                         geo_files["overlap"].append(cf)
+                        overlap_px[iid] = max(overlap_px.get(iid, 0), px)
                         break
                     elif box_margin(lb, b) < CONFIG["label_margin_px"]:
                         margin_low.append(iid)
                         geo_files["margin"].append(cf)
+                if CONFIG["label_gap_warn"] and label_in_gap(lb, sb, ob):
+                    label_gap.append(iid)
+                    geo_files["gap"].append(cf)
 
         checks.append(_check("3", "3-5", "条目 - 成卡对应",
                              "FAIL" if missing_card else "PASS",
@@ -618,12 +801,19 @@ def check_stage_three(data, batch_dir, checks):
                                  "主体框贴画面边缘，疑切到头盔 / 护腿 / 手臂: " + ", ".join(clipped),
                                  list(dict.fromkeys(geo_files["clipped"]))))
         if overlap:
-            checks.append(_check("3", "3-5", "标签不压主体", "FAIL", "标签与主体框重叠: " + ", ".join(overlap),
+            overlap_notes = [f"{iid}（交集 {overlap_px.get(iid, 0)}px）" if iid in overlap_px else iid
+                             for iid in overlap]
+            checks.append(_check("3", "3-5", "标签不压主体", "FAIL", "标签与主体框重叠: " + ", ".join(overlap_notes),
                                  list(dict.fromkeys(geo_files["overlap"]))))
         if margin_low:
             checks.append(_check("3", "3-5", "标签安全边距", "WARN",
                                  "边距不足 12–16px: " + ", ".join(margin_low),
                                  list(dict.fromkeys(geo_files["margin"]))))
+        if label_gap:
+            checks.append(_check("3", "3-5", "标签不插两人夹空", "WARN",
+                                 "标签落入两人夹空带，易压头盔 / 躯干，转 L2 复核落位: " +
+                                 ", ".join(label_gap),
+                                 list(dict.fromkeys(geo_files["gap"]))))
         if bad_lines:
             checks.append(_check("3", "3-7", "文案行数", "WARN",
                                  "; ".join(bad_lines) + "；问题卡两行、亮点卡一行"))
@@ -637,6 +827,19 @@ def check_stage_three(data, batch_dir, checks):
             checks.append(_check("3", "3-1", "原生像素高度初筛", "WARN",
                                  "; ".join(native_low) +
                                  f"；低于初筛线 {CONFIG['min_native_height_px']}px，记受限帧，优先换近帧，不在差帧上硬放大"))
+        # 取景外扩区间硬判：越界记 WARN（生成侧回调至边界）；缺字段转 L2 人工复核（向后兼容旧批次，不阻断）
+        _expand_title = "取景外扩区间（横 20%~50% / 纵 20%~30%）"
+        if expand_out:
+            checks.append(_check("3", "3-1", _expand_title, "WARN",
+                                 "; ".join(expand_out),
+                                 list(dict.fromkeys(geo_files["expand"]))))
+        elif expand_na:
+            checks.append(_check("3", "3-1", _expand_title, "WARN",
+                                 "未登记完整外扩比例: " + ", ".join(expand_na) +
+                                 "；转 L2 人工复核取景留白，新批次生成时由 crop_to_subject 登记横/纵实际采用值"))
+        else:
+            checks.append(_check("3", "3-1", _expand_title, "PASS",
+                                 "横向 20%~50%、纵向 20%~30% 落在区间内"))
         if conclusion_no_box:
             checks.append(_check("3", "3-1", "结论卡双方框完整", "FAIL",
                                  "结论卡主角 / 对手框缺失或无效: " + ", ".join(conclusion_no_box) +
@@ -762,22 +965,28 @@ def check_stage_four(data, batch_dir, checks):
                            len(paras))
                 seg_words, cur = {}, None
                 for t in paras[start:end]:
-                    m = re.match(r"视频(\d+)", t)
+                    # 小节标题须整行就是“视频N”；受限说明“视频1：…”、时间码行不得误判为新小节标题
+                    m = re.fullmatch(r"视频(\d+)", t)
                     if m:
                         cur = m.group(1)
                         seg_words[cur] = 0
                     elif cur and not re.match(r"图\d", t):
                         seg_words[cur] += len(re.findall(r"[\u4e00-\u9fff]", t))
                 thin = {v: n for v, n in seg_words.items() if n < CONFIG["min_segment_words"]}
+                over = {v: n for v, n in seg_words.items() if n > CONFIG["max_segment_words"]}
                 if thin:
-                    checks.append(_check("4", "4-2", "分段复盘字数 ≥400", "WARN",
+                    checks.append(_check("4", "4-2", "分段复盘字数 ≥800", "WARN",
                                          "; ".join(f"视频{v} {n} 字" for v, n in thin.items()) +
                                          "；受限段用受限说明 / 居家练习补齐，不静默留空、不凑水字"))
                 elif seg_words:
-                    checks.append(_check("4", "4-2", "分段复盘字数 ≥400", "PASS",
+                    checks.append(_check("4", "4-2", "分段复盘字数 ≥800", "PASS",
                                          "；".join(f"视频{v} {n} 字" for v, n in sorted(seg_words.items()))))
+                if over:
+                    checks.append(_check("4", "4-2", f"分段复盘字数 ≤{CONFIG['max_segment_words']}", "WARN",
+                                         "; ".join(f"视频{v} {n} 字" for v, n in over.items()) +
+                                         "；超出上限区间，留痕说明是否拆条过细 / 篇幅冗余"))
             else:
-                checks.append(_check("4", "4-2", "分段复盘字数 ≥400", "SKIP",
+                checks.append(_check("4", "4-2", "分段复盘字数 ≥800", "SKIP",
                                      "未定位到分段复盘章节（单段素材并入对应小节）"))
             # 4-5 图文一致：正文时间码 ↔ 本段配图帧交叉（含占位卡帧；issues 为空不整段跳过）
             if data is not None:
@@ -789,7 +998,7 @@ def check_stage_four(data, batch_dir, checks):
                         if v and fm:
                             frames_by_video[v].add(round(float(fm.group(1))))
                 for ph in data.get("placeholders", []):
-                    v = ph.get("video") or video_no(ph.get("file"))
+                    v = video_no(ph.get("video")) or video_no(ph.get("file"))
                     if not v:
                         continue
                     sec = None
@@ -895,7 +1104,7 @@ def check_stage_four(data, batch_dir, checks):
 
 def render_markdown(checks):
     lines = ["# 闸门校验报告 · L1 自动", ""]
-    order = {"FAIL": 0, "WARN": 1, "SKIP": 2, "PASS": 3}
+    order = {"FAIL": 0, "未核验": 1, "WARN": 2, "SKIP": 3, "PASS": 4}
     by_stage = defaultdict(list)
     for c in checks:
         by_stage[c["stage"]].append(c)
@@ -909,10 +1118,11 @@ def render_markdown(checks):
         for c in items:
             lines.append(f"- **[{c['status']}]** {c['id']} {c['label']}：{c['detail']}")
         lines.append("")
-    n_fail = sum(c["status"] == "FAIL" for c in checks)
-    n_warn = sum(c["status"] == "WARN" for c in checks)
-    lines.append(f"## 汇总：FAIL {n_fail} / WARN {n_warn} / 共 {len(checks)} 项")
-    lines.append("WARN / SKIP 项转 L2 人工规则复核；L3 存疑项汇总交用户拍板。")
+    n_fail = sum(c["status"] == STATUS_FAIL for c in checks)
+    n_pending = sum(c["status"] == STATUS_PENDING for c in checks)
+    n_warn = sum(c["status"] == STATUS_WARN for c in checks)
+    lines.append(f"## 汇总：FAIL {n_fail} / 未核验 {n_pending} / WARN {n_warn} / 共 {len(checks)} 项")
+    lines.append("未核验项补 L2 复核前不放行（未核验≠通过）；WARN / SKIP 项转 L2 人工规则复核；L3 存疑项汇总交用户拍板。")
     return "\n".join(lines)
 
 
@@ -943,6 +1153,12 @@ def main():
     if stage in ("4", "all"):
         check_stage_four(data, batch_dir, checks)
 
+    # 校准状态提示（不阻断交付）：阈值未标 calibrated 时记 WARN，误杀 / 漏放指标仅回归参考
+    if not _GATE_CFG.get("calibrated", False):
+        checks.append(_check("1", "1-0", "阈值校准状态", "WARN",
+                             f"阈值未校准（calibrated=false，阈值版本 "
+                             f"{_GATE_CFG.get('calibration_version', '1.0')}）；误杀率 / 漏放率仅作回归参考，不阻断交付。"))
+
     # 落报告
     with open(os.path.join(batch_dir, "gate-report.json"), "w", encoding="utf-8") as f:
         json.dump({"batch": os.path.basename(batch_dir), "checks": checks},
@@ -950,11 +1166,16 @@ def main():
     with open(os.path.join(batch_dir, "gate-report.md"), "w", encoding="utf-8") as f:
         f.write(render_markdown(checks))
 
-    n_fail = sum(c["status"] == "FAIL" for c in checks)
-    n_warn = sum(c["status"] == "WARN" for c in checks)
-    print(f"闸门校验完成：FAIL {n_fail} / WARN {n_warn} / 共 {len(checks)} 项")
+    n_fail = sum(c["status"] == STATUS_FAIL for c in checks)
+    n_pending = sum(c["status"] == STATUS_PENDING for c in checks)
+    n_warn = sum(c["status"] == STATUS_WARN for c in checks)
+    print(f"闸门校验完成：FAIL {n_fail} / 未核验 {n_pending} / WARN {n_warn} / 共 {len(checks)} 项")
     print("报告：gate-report.json, gate-report.md")
-    return 1 if n_fail else 0
+    if n_fail:
+        return 1
+    if n_pending:
+        return 2
+    return 0
 
 
 if __name__ == "__main__":

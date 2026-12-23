@@ -24,8 +24,18 @@ VIDEO="${1:?缺少视频路径}"
 shift || true
 
 get_duration() {
+  # 一级优先 ffprobe；缺失/读取失败回退解析 `ffmpeg -i` stderr 的 Duration（口径同后端 probe_duration）
   if command -v ffprobe >/dev/null 2>&1; then
-    ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$VIDEO" 2>/dev/null || true
+    local probe
+    probe="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$VIDEO" 2>/dev/null || true)"
+    if [ -n "$probe" ]; then printf '%s' "$probe"; return 0; fi
+  fi
+  local meta dur
+  meta="$(ffmpeg -i "$VIDEO" 2>&1 || true)"
+  dur="$(printf '%s' "$meta" | sed -nE 's/.*Duration: *([0-9]+):([0-9]+):([0-9]+(\.[0-9]+)?).*/\1 \2 \3/p' | head -1)"
+  if [ -n "$dur" ]; then
+    set -- $dur
+    awk -v h="$1" -v m="$2" -v s="$3" 'BEGIN{print h*3600+m*60+s}'
   fi
 }
 

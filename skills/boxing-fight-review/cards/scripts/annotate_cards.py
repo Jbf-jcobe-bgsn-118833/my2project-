@@ -46,6 +46,9 @@ FONT_SIZE = 36           # 1600 宽基准约 36–38pt; 随 BASE_WIDTH 等比
 LINE_H = 50
 PAD = 21                 # 标签文字内边距
 LABEL_MARGIN = 14        # 标签外框到队员轮廓的安全边距(12–16px@1600 基准, 取中值 14), 定位时在主体外接框外留此距离；与闸门 label_margin_px 同源
+EXPAND_H_MIN, EXPAND_H_MAX = 0.20, 0.50   # 横向(左右,按框宽)外扩硬区间; 越界由 crop_to_subject 回调到最近边界, 与闸门横向区间同源
+EXPAND_V_MIN, EXPAND_V_MAX = 0.20, 0.30   # 纵向(上、下各边,按框高)外扩硬区间; 上下各留 20%~30%
+EXPAND_MIN, EXPAND_MAX = EXPAND_H_MIN, EXPAND_H_MAX   # 旧别名(横向), 兼容外部引用
 
 RED = (224, 48, 48)
 GREEN = (46, 158, 68)
@@ -142,6 +145,31 @@ CARDS_EXAMPLE = [
 # ===== 配置区结束 =====
 
 
+# 成卡分组 → 底图来源目录映射（与 issue-batch.placeholders[].group 对应）。
+# 云端擦除回灌帧 / 受限示意帧取云端目录；本地兜底 / 极远景占位帧取本地定稿目录。
+CLOUD_GROUPS = {"云端新清", "受限示意"}
+
+
+def resolve_group_source(group, frame, cloud_dir, local_dir):
+    """按分组解析底图来源，返回 (目录, 底图 stem)；找不到返回 (None, None)。
+
+    group 取台账 placeholders[].group：
+      - 云端新清 / 受限示意 → cloud_dir/<frame 去后缀>_cloud.jpg
+      - 本地兜底 / 极远景占位 → local_dir/<frame>
+    批次脚本按本函数分流，避免每批重写目录映射；未知组名回落本地目录兜底。
+    """
+    stem = os.path.splitext(os.path.basename(frame))[0]
+    if group in CLOUD_GROUPS:
+        cloud_stem = stem + "_cloud"
+        if os.path.isfile(os.path.join(cloud_dir, cloud_stem + ".jpg")):
+            return cloud_dir, cloud_stem
+        return None, None
+    local_stem = stem
+    if os.path.isfile(os.path.join(local_dir, local_stem + ".jpg")):
+        return local_dir, local_stem
+    return None, None
+
+
 def load_font(size):
     return ImageFont.truetype(FONT_PATH, size, index=FONT_INDEX)
 
@@ -174,24 +202,52 @@ def sharpen_subject(im, boxes, radius=1.5, percent=140, threshold=3, feather=10)
     return Image.composite(sharp, base, mask)
 
 
-def crop_to_subject(im, boxes, expand=0.35, ratio_min=0.75, ratio_max=1.33):
-    """按双方外接框四边外扩裁剪取景，突出双方主体。
+def _clamp_expand(value, lo, hi, default=0.35):
+    try:
+        e = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(hi, max(lo, e))
+
+
+def clamp_h(expand):
+    """横向(左右,按框宽)外扩钳制到 20%~50%；越界回调最近边界，非数值回退中值 0.35，不抛错。"""
+    return _clamp_expand(expand, EXPAND_H_MIN, EXPAND_H_MAX)
+
+
+def clamp_v(expand):
+    """纵向(上下各边,按框高)外扩钳制到 20%~30%；越界回调最近边界，非数值回退中值 0.35，不抛错。"""
+    return _clamp_expand(expand, EXPAND_V_MIN, EXPAND_V_MAX)
+
+
+def clamp_expand(expand):
+    """旧入口兼容：按横向区间钳制。"""
+    return clamp_h(expand)
+
+
+def crop_to_subject(im, boxes, expand=0.25, expand_h=None, expand_v=None, ratio_min=0.75, ratio_max=1.33):
+    """按双方外接框外扩裁剪取景，突出双方主体。
 
     boxes: 双方主体 bbox 列表 [(x1,y1,x2,y2), ...]，坐标系为传入原图。
-    expand: 外扩比例(20%~50%，默认中值 0.35)，分别按框宽 / 框高外扩。
+    expand_h / expand_v: 横向(按框宽 20%~50%) / 纵向(上、下各按框高 20%~30%) 外扩比例；
+            缺省回退旧参数 expand；传入越界值分别钳制到最近边界，实际采用值见返回流程登记。
     ratio_min / ratio_max: 输出宽高比(w/h)约束，默认 3:4 ~ 4:3，不留竖长条。
     裁剪后仍把头盔到脚靴、出拳手臂完整留在框内；边界不越出原图。
     boxes 为空时原样返回。
+    返回 (cropped, crop_box)：crop_box 为原图坐标下最终裁剪框 [x1,y1,x2,y2]，
+    供调用方把主体 / 背景 / 锐化框从原图坐标换算到裁剪后网格；无裁剪时为 None。
     """
+    expand_h = clamp_h(expand_h if expand_h is not None else expand)
+    expand_v = clamp_v(expand_v if expand_v is not None else expand)
     if not boxes:
-        return im
+        return im, None
     W, H = im.size
     x1 = min(b[0] for b in boxes)
     y1 = min(b[1] for b in boxes)
     x2 = max(b[2] for b in boxes)
     y2 = max(b[3] for b in boxes)
     bw, bh = x2 - x1, y2 - y1
-    ex, ey = int(bw * expand), int(bh * expand)
+    ex, ey = int(bw * expand_h), int(bh * expand_v)
     x1, y1 = max(0, x1 - ex), max(0, y1 - ey)
     x2, y2 = min(W, x2 + ex), min(H, y2 + ey)
 
@@ -207,7 +263,19 @@ def crop_to_subject(im, boxes, expand=0.35, ratio_min=0.75, ratio_max=1.33):
         pad = (need - ch) // 2
         y1 = max(0, y1 - pad)
         y2 = min(H, y2 + pad)
-    return im.crop((x1, y1, x2, y2))
+    return im.crop((x1, y1, x2, y2)), [x1, y1, x2, y2]
+
+
+def _shift_scale_box(box, origin, scale, W, H):
+    """把原图坐标框换算到裁剪后再归一化缩放的网格；origin=[ox1,oy1,x2,y2] 取左上，越界钳制到图内。"""
+    if not box:
+        return None
+    ox1, oy1 = origin[0], origin[1]
+    x1 = round((box[0] - ox1) * scale)
+    y1 = round((box[1] - oy1) * scale)
+    x2 = round((box[2] - ox1) * scale)
+    y2 = round((box[3] - oy1) * scale)
+    return [max(0, x1), max(0, y1), min(W, x2), min(H, y2)]
 
 
 def wrap_text(draw, text, font, max_w):
@@ -266,15 +334,30 @@ def draw_arrow(draw, p1, p2, color, width=6):
 def render_card(cfg):
     im = Image.open(os.path.join(SRC_DIR, cfg["src"] + ".jpg")).convert("RGB")
     # 可选: 先按双方外接框裁剪取景(裁掉顶部顶棚/彩旗、下方空地面等无关空间), 坐标为原图坐标
+    crop_box = None
     if "crop_boxes" in cfg:
-        im = crop_to_subject(im, cfg["crop_boxes"], expand=cfg.get("crop_expand", 0.35))
+        used_h = clamp_h(cfg.get("crop_expand_h", cfg.get("crop_expand", 0.25)))
+        used_v = clamp_v(cfg.get("crop_expand_v", cfg.get("crop_expand", 0.25)))
+        im, crop_box = crop_to_subject(im, cfg["crop_boxes"], expand_h=used_h, expand_v=used_v)
+        cfg["crop_expand_h_used"] = used_h   # 横向实际采用值(钳制后), 供批次登记 expand_h 溯源
+        cfg["crop_expand_v_used"] = used_v   # 纵向实际采用值(钳制后), 供批次登记 expand_v 溯源
+        cfg["crop_expand_used"] = used_h     # 旧字段兼容: 回填横向值
     # 尺寸归一化: 非基准宽按比例缩放到 BASE_WIDTH, 高度随原比例
     if im.width != BASE_WIDTH:
         h = round(im.height * BASE_WIDTH / im.width)
         im = im.resize((BASE_WIDTH, h), Image.LANCZOS)
-    # 可选: 背景压淡, 突出双方主体框内人物
+    # 紧裁后把各主体框从原图坐标换算到裁剪+归一化后的网格; 非紧裁路径沿用调用方外部换算, 不动
+    if crop_box is not None:
+        scale = BASE_WIDTH / (crop_box[2] - crop_box[0])
+        nh = im.height
+        for key in ("crop_boxes", "bg_boxes", "sharp_boxes", "subject_boxes"):
+            if key in cfg and cfg[key]:
+                cfg[key] = [_shift_scale_box(b, crop_box, scale, BASE_WIDTH, nh) for b in cfg[key]]
+    # 可选: 背景压淡, 突出双方主体框内人物; 档位可按 cfg 透传, 缺省走默认值
     if "bg_boxes" in cfg:
-        im = fade_background(im, cfg["bg_boxes"])
+        im = fade_background(im, cfg["bg_boxes"],
+            sat=cfg.get("fade_sat", 0.45), bright=cfg.get("fade_bright", 0.82),
+            blur=cfg.get("fade_blur", 11), feather=cfg.get("fade_feather", 12))
     # 可选: 主体轻锐化, 突出动作轮廓(强度上限见 sharpen_subject)
     if "sharp_boxes" in cfg:
         im = sharpen_subject(im, cfg["sharp_boxes"])

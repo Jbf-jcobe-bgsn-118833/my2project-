@@ -22,6 +22,15 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 - **证据可溯源**：每条结论绑定时间区间、身体部位与证据帧；看不清 / 被挡的归入"证据不足"或"未观察到"，不硬下结论。
 - **一条一纠正**：一条问题只给一条首选纠正，备选不超过两条；标签不堆叠多个要求。
 
+## 任务启动协作契约
+
+> 批次开工前先走完本契约；环节内的开场—收尾节奏见 `common/references/boxing-workflow-cadence.md`，技术判据、阈值与反例见各 references，本节不重复定义。
+
+- **需求澄清**：开工前逐条核对需求；歧义、模糊、缺失或与既有口径冲突处先向用户提问，可多轮直到 100% 清楚；不凭推测补需求，不替用户拍板。
+- **复述确认**：复述需求理解、用户目的、要解决的问题与可行性，经用户确认后再进入执行。
+- **方案先行**：每类改动先列方案（需求 → 方案 → 落点 → 影响面 → 回滚），确认后再动手；同类改动合并为一次，坚持必须、最小化，不影响其他功能与既有成果，不削弱既有批次产物与回归样例。
+- **分步回告**：按步先列方案 → 执行 → 如实回告结果；客观真实，不编造、不偷懒、不推测；证据可溯源与隐私红线沿用既有纪律（见上"两条证据与纠正纪律"及清理 / 隐私口径）。
+
 ## 编排结构与调度
 
 单体目录内按环节拆为 1 个主调度模块 + 4 个子模块 + 1 个公共层；子模块由主调度编排，**不设独立调用入口**。
@@ -67,8 +76,8 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 
 - **目标**：把分析结论转成清晰、突出、不压人的标注截图。
 - **输入**：节点二产物（清单 + 维度结论）。
-- **动作**（执行序不可颠倒：先清理增强，最后叠加标注）：取景裁剪 → 本地程序化清理 → 云端生成式清理 → 主体增强 → 叠加标注。
-- **产物**：标注卡（单张截图），每段下限 5、常规 5~10、素材优秀可 ≤20。
+- **动作**（执行序不可颠倒：先清理增强，最后叠加标注）：取景裁剪 → 本地程序化清理 → 云端混元 mask 局部消除（唯一通道）→ 主体增强 → 叠加标注。
+- **产物**：标注卡（单张截图），每段下限 10、常规 10~15、素材优秀可 ≤30。
 - 完整 IO 契约见 `cards/SKILL.md`；清理与失真退回规则见 `cards/references/cleanup-guide.md`；标注规范见 `cards/references/annotation-spec.md`。
 
 ### 节点四 · 生成报告
@@ -96,6 +105,8 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 | `issue-batch.json` | 批次结构化清单（机器读，闸门脚本数据源） | 节点二 |
 | `stage-checklist.md` | 四节点检查留痕（逐项打勾、回退记录、L3 待拍板清单） | 全程 |
 | `gate-report.json` / `gate-report.md` | L1 自动闸门校验结果（脚本生成） | 全程 |
+| `card-acceptance.json` / `acceptance-report.md` | 节点三逐张六点验收台账（L1 回填 + L2 留痕位）与汇总 | 节点三 |
+| `rework-rounds.json` / `rework-rounds-report.md` | 多轮返工台账（逐轮动作 / 采纳 / 计数）与收敛判据汇总 | 节点三 |
 
 帧命名 `视频号_秒.jpg`（如 `v1_26.jpg`；抽帧在半秒时落整秒，如 46.5s 存为 `v2_46s.jpg`，便于下游按整秒解析）；成卡命名规范见 `cards/references/annotation-spec.md`。
 
@@ -109,6 +120,7 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 | `input/references/identification-and-bounds.md` | 主体识别清单、口径边界、观察受限备注写法 |
 | `input/scripts/extract_frames.sh` | 两级抽帧：分级限速概览扫描 + 精读单帧命令模板 |
 | `input/scripts/frame_index.py` | 概览 / 密帧帧级索引：场景帧差、近重复标注、`frames.json`、候选预算子采样（只标注不删帧） |
+| `input/scripts/probe_metadata.py` | A1 元数据归一化：本地 ffprobe 为主，可选外部 probe 回包并入，输出对齐 `meta.videos[]`；scene/helmet 人工登记 |
 
 ### ② 抽帧分析 · `analysis/`
 
@@ -127,6 +139,7 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 | `cards/scripts/annotate_cards.py` | PIL 标注脚本模板（红圈 / 箭头 / 标签 / 时间码 / 安全边距）；内含参照样例 |
 | `cards/scripts/rework_cards.py` | 返工闭环拾取：读 `rework-list.json` → 备份旧卡 → 现有帧池重选打分 → 回写 `rework-result.json` |
 | `cards/scripts/rework_draft.py` | 本地再处理草稿闭环：基于底图本地重绘草稿，人工确认后 adopt |
+| `cards/scripts/cloud_erase.py` | 腾讯混元局部消除适配器骨架：TC3 签名 v3 + 灰度 mask + base64 落盘；凭证环境变量 / 私有 env 读取，缺凭证 / 失败落本地兜底，不伪造结果 |
 
 ### ④ 生成报告 · `report/`
 
@@ -142,11 +155,15 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 | `common/references/issue-schema.md` | 问题条目字段表（含成因 / 时机）、规则条目结构、三步推理、四档分档、独立核对四步法、反模式清单 |
 | `common/references/drill-library.md` | 问题—纠正—训练参照库：九维度典型问题 → 首选纠正 → drill 三级 → 达标项；仅作参照，结论以可见证据为准 |
 | `common/references/external-sources.md` | 外部来源台账、纳入分档、备查清单与排除记录 |
+| `common/references/cloud-tool-boundaries.md` | 云端现成工具边界口径与分级接入：A 只读 / B 改写 / C 守住 / D 暂缓排除，含档位要点与回退路径（阶段 1 仅文档口径，脚本未接自动调用） |
 | `common/references/review-workbench.md` | 复核工作台流程：页面分工、card-review.json 结构、合格清单回流节点四、对外展示版剥离口径 |
 | `common/references/stage-checklist.md` | 四节点检查清单、三分类与三级漏斗、留痕格式、回退规则 |
 | `common/references/acceptance-rubric.md` | 验收总表：四节点七列标准、阈值基准、分级阻断与回退 |
 | `common/references/boxing-workflow-cadence.md` | 环节开场—收尾输出契约：两级工序模板、14 子步骤清单、分级处置与落痕格式 |
+| `common/references/deployment-env.md` | 正本仓 / 远端备份 / 运行环境三角色边界、git 进出分界、运行环境依赖清单、重置恢复步骤 |
 | `common/scripts/check_gate.py` | L1 自动闸门：字段 / 计数 / 一致性 / 卡片尺寸大小命名 / 交付物存在性校验，输出 gate-report |
+| `common/scripts/card_acceptance.py` | 节点三逐张六点台账：L1 可判项回填六项，L2 视觉项留"未核验"位；FAIL 阻断、未核验不放行，输出 card-acceptance.json / acceptance-report.md |
+| `common/scripts/rework_rounds.py` | 多轮返工台账聚合：逐轮动作 / 采纳 / 计数，停滞两轮转人工、达 3 轮降级占位，输出 rework-rounds.json / rework-rounds-report.md |
 | `common/scripts/regression_baseline.py` | 回归基线对比：当前闸门结果与 `common/examples/regression-baseline.json` 快照对比，输出新增 FAIL / WARN |
 | `common/scripts/batch_summary.py` | 批次留痕汇总：按节点汇总 PASS/WARN/FAIL、条目/占位计数与非 PASS 清单 |
 | `common/scripts/evidence_trace.py` | 证据链回溯核对：条目 ↔ 证据帧 ↔ 成卡 ↔ 时间码存在性与对应，输出 trace-report |

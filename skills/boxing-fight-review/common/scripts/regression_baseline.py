@@ -85,6 +85,7 @@ def main():
 
     summary = {
         "reference_batch": base.get("reference_batch", "?"),
+        "baseline_config_version": base.get("config_version", "未标注"),
         "current_batch": os.path.basename(batch_dir),
         "new_fail": new_fail,
         "new_warn": new_warn,
@@ -93,6 +94,7 @@ def main():
 
     lines = ["# 回归基线对比", ""]
     lines.append(f"- 基线批次：{base.get('reference_batch', '?')}")
+    lines.append(f"- 基线规则版本：{base.get('config_version', '未标注')}")
     lines.append(f"- 当前批次：{os.path.basename(batch_dir)}")
     lines.append(f"- 基线 WARN 集合：{', '.join(sorted(base_warn)) or '（空）'}")
     lines.append("")
