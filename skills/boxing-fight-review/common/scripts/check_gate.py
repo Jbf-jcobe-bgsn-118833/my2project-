@@ -93,6 +93,7 @@ CONFIG = {
     "border_white_frac": 0.30,       # 任一边条带近白(三通道>245)占比 ≥ 此值 → 疑白边/接缝 WARN
     "detect_report": "detect-report.json",  # 精读帧识别报告（清晰度 / 绳色 / 占比）
     "acceptance_file": "card-acceptance.json",  # 六点验收台账（L1 回填 + L2 留痕位；未核验≠通过）
+    "delivery_file": "delivery-check.json",    # 交付集校验台账（节点四；登记/现存/交付一致性）
     # 占位卡（待复核示意）不豁免取景 / 完整入镜 / 避让等图片质量项：有框必经校验，无框转 L2 人工复核
     "placeholder_quality_exempt": False,
     # 残留复核要点（不引入检测模型，仅作 L2 逐张视觉复核留痕项）
@@ -938,6 +939,14 @@ def check_stage_four(data, batch_dir, checks):
     else:
         checks.append(_check("4", "4-8", "截图包存在", "WARN", "未找到截图包，转人工核对"))
 
+    # 交付集校验台账存在性：节点四交付前必跑 check_delivery_package.py；缺失记 WARN 未核验位，不升 FAIL
+    delivery_path = os.path.join(batch_dir, CONFIG["delivery_file"])
+    if os.path.isfile(delivery_path):
+        checks.append(_check("4", "4-8", "交付集校验台账", "PASS", "delivery-check.json 已留痕"))
+    else:
+        checks.append(_check("4", "4-8", "交付集校验台账", "WARN",
+                             "未找到 delivery-check.json，交付集一致性转人工核对（补跑交付集校验）"))
+
     # 配色口径：缺省视为彩色不判；显式黑白须用户确认标记
     meta = (data or {}).get("meta", {})
     cm = meta.get("color_mode")
@@ -1061,10 +1070,13 @@ def check_stage_four(data, batch_dir, checks):
                 bad_closure.append(f"{iid} 缺 {', '.join(miss)}")
             if not it.get("kid_line"):
                 bad_kid.append(iid)
-            body_p = parts_of(it.get("body_part", ""))
-            action_p = parts_of(it.get("standard_action", ""))
-            if body_p and action_p and body_p.isdisjoint(action_p):
-                bad_match.append(f"{iid} 问题 {sorted(body_p)} / 纠正 {sorted(action_p)}")
+            # 部位 ↔ 纠正部位对症核对只针对问题卡（P 前缀）；亮点卡（L 前缀）的
+            # standard_action 为巩固要点，与观察部位本可不对应，不做部位脱节核对（D-1 修复）。
+            if iid.startswith("P"):
+                body_p = parts_of(it.get("body_part", ""))
+                action_p = parts_of(it.get("standard_action", ""))
+                if body_p and action_p and body_p.isdisjoint(action_p):
+                    bad_match.append(f"{iid} 问题 {sorted(body_p)} / 纠正 {sorted(action_p)}")
             # 空目标词扫描（达标项 / 纠正 / 练习 / 孩子话）
             empty_pool = " ".join(str(it.get(k, "")) for k in
                                   ("acceptance", "standard_action", "drill", "kid_line"))

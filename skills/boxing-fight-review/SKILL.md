@@ -78,13 +78,14 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 - **输入**：节点二产物（清单 + 维度结论）。
 - **动作**（执行序不可颠倒：先清理增强，最后叠加标注）：取景裁剪 → 本地程序化清理 → 云端混元 mask 局部消除（唯一通道）→ 主体增强 → 叠加标注。
 - **产物**：标注卡（单张截图），每段下限 10、常规 10~15、素材优秀可 ≤30。
+- **收尾验收**：依次跑 `card_acceptance.py`（六点台账）→ `check_gate.py`（闸门）→ `evidence_trace.py`（证据链，必跑）；FAIL 阻断、未核验不放行。
 - 完整 IO 契约见 `cards/SKILL.md`；清理与失真退回规则见 `cards/references/cleanup-guide.md`；标注规范见 `cards/references/annotation-spec.md`。
 
 ### 节点四 · 生成报告
 
 - **目标**：把标注卡与结论写成结构齐全、闭环完整、图文一致的专业报告。
 - **输入**：节点三产物（标注卡）+ 节点二清单。
-- **动作**：按固定结构成稿 → 篇幅核对 → 交付；逐图核对图文一致。
+- **动作**：按固定结构成稿 → 篇幅核对 → `check_delivery_package.py`（交付集台账）→ 交付；逐图核对图文一致。
 - **产物**：Word 复盘报告 + 截图包。
 - 完整 IO 契约见 `report/SKILL.md`；报告结构与教学口径见 `report/references/report-template.md`。
 
@@ -159,6 +160,7 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 | `common/references/review-workbench.md` | 复核工作台流程：页面分工、card-review.json 结构、合格清单回流节点四、对外展示版剥离口径 |
 | `common/references/stage-checklist.md` | 四节点检查清单、三分类与三级漏斗、留痕格式、回退规则 |
 | `common/references/acceptance-rubric.md` | 验收总表：四节点七列标准、阈值基准、分级阻断与回退 |
+| `common/references/requirement-audit-checklist.md` | 需求符合度客观自查表：最新需求逐条对照现状口径、覆盖状态、口径差异备查与建议方案（不改规则/脚本/阈值） |
 | `common/references/boxing-workflow-cadence.md` | 环节开场—收尾输出契约：两级工序模板、14 子步骤清单、分级处置与落痕格式 |
 | `common/references/deployment-env.md` | 正本仓 / 远端备份 / 运行环境三角色边界、git 进出分界、运行环境依赖清单、重置恢复步骤 |
 | `common/scripts/check_gate.py` | L1 自动闸门：字段 / 计数 / 一致性 / 卡片尺寸大小命名 / 交付物存在性校验，输出 gate-report |
@@ -166,7 +168,8 @@ description: 少儿搏击、散打、拳击实战录像的教练视角复盘：�
 | `common/scripts/rework_rounds.py` | 多轮返工台账聚合：逐轮动作 / 采纳 / 计数，停滞两轮转人工、达 3 轮降级占位，输出 rework-rounds.json / rework-rounds-report.md |
 | `common/scripts/regression_baseline.py` | 回归基线对比：当前闸门结果与 `common/examples/regression-baseline.json` 快照对比，输出新增 FAIL / WARN |
 | `common/scripts/batch_summary.py` | 批次留痕汇总：按节点汇总 PASS/WARN/FAIL、条目/占位计数与非 PASS 清单 |
-| `common/scripts/evidence_trace.py` | 证据链回溯核对：条目 ↔ 证据帧 ↔ 成卡 ↔ 时间码存在性与对应，输出 trace-report |
+| `common/scripts/evidence_trace.py` | 证据链回溯核对（节点三交付前必跑）：条目 ↔ 证据帧 ↔ 成卡 ↔ 时间码存在性与对应，输出 trace-report |
+| `common/scripts/check_delivery_package.py` | 节点四交付集校验（交付前必跑）：登记 / 现存 / 交付成卡一致性，缺卡 / 备份草稿混入记 FAIL、游离卡记 WARN，输出 delivery-check.json / delivery-check.md |
 | `common/scripts/detect_subjects.py` | 主体识别规则主干（HSV 绳色分级、清晰度、占比、贴边）+ 可选 MobileNet-SSD；①③复用 |
 | `common/scripts/_legacy/build_review_html.py` | 【已归档】旧纯静态页方案，已被 Flask 工作台取代，仅存档可回退，不接入工作台链路 |
 

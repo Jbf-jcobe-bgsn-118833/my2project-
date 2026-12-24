@@ -5,7 +5,7 @@
 
 ## 一、使用流程
 
-1. 节点三成卡回填后，先过 `check_gate.py`（闸门）与 `evidence_trace.py`（证据链回溯），确认无阻断、关联齐备；工作台节点动作后会自动挂对应阶段闸门。
+1. 节点三成卡回填后，依次过 `card_acceptance.py`（六点验收台账）→ `check_gate.py`（闸门）→ `evidence_trace.py`（证据链回溯，必跑），确认无阻断、关联齐备；工作台节点动作后会自动挂对应阶段闸门。
 2. 启动本地工作台：`bash orchestrator/scripts/launch.sh`（或 `python3 workbench_server.py --host 127.0.0.1 --port <端口>`），浏览器打开本机回环地址，录入批次目录。
 3. 复核方式：人工逐张复核网格，做三态判定——**approved** 合格 / **staged** 暂存合格 / **pending** 不合格 / **review** 待确认；未选状态视为待确认，不计入合格清单。工作台不接模型自动初判（旧静态页方案的"自动初判一轮"按钮未迁入，见 `_legacy/`）。
 4. 判**合格**的卡进上区已合格清单；**暂存**可「确认采纳」转 `approved` 计入清单，或「撤销暂存」退回 `review`；判**不合格**的卡点返工按钮，走两路返工——帧池重选 `rework_cards.py` + 本地草稿 `rework_draft.py`，新图回灌批次目录、刷新页面再复核。
@@ -190,6 +190,7 @@
   - **有清单**：只纳入 `approved` 内成卡，不在清单内的插图跳过并留痕；
   - **无清单 / 解析失败**：维持现有全量插图行为（向后兼容，不影响既有批次）。
 - 不改报告表结构、不改报告模板；清单只是插图过滤分支。
+- 报告成稿后、交付前，跑 `check_delivery_package.py`（交付集校验台账 `delivery-check.json`），核对登记 / 现存 / 交付成卡一致；缺卡 / 备份草稿同名混入记 FAIL，游离卡记 WARN。
 
 ## 四点五、云端候选验收边界（方向 A，2026-12-19 固化）
 
@@ -212,6 +213,7 @@
 - 旧帧池重选（离线换帧）：`cards/scripts/rework_cards.py`
 - 闸门硬规则：`common/scripts/check_gate.py`
 - 证据链回溯：`common/scripts/evidence_trace.py`
+- 交付集校验：`common/scripts/check_delivery_package.py`（节点四交付前必跑，台账 `delivery-check.json`）
 - 报告自动编排与回流过滤：`report/scripts/build_report.py`（按结构化清单填章节 / 九维核查表 / 训练建议表 / 闭环条目 / 占位卡配图）
 - 云端清理候选与可达性调研：`cards/references/cloud-cleanup-candidates.md`
 - 条目字段与证据纪律：`common/references/issue-schema.md`；成卡质量标准：`common/references/acceptance-rubric.md`、`cards/references/cleanup-guide.md`
